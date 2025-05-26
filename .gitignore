@@ -1,0 +1,41 @@
+# --- Go ---------------------------------------------------------------------
+# Compiled binaries and test artifacts (go build ./... writes the example
+# binaries next to their package when not using -o).
+/videoroom
+/examples/videoroom/videoroom
+/examples/videoroom/examples
+/examples/main
+*.exe
+*.test
+*.out
+# Coverage and profiling output.
+/coverage
+coverage.txt
+*.prof
+# Build cache when GOPATH/GOCACHE points inside the tree.
+/.gocache
+/.gomodcache
+
+# --- Frontend (bun) ---------------------------------------------------------
+node_modules/
+# bun's install state and lockfile backups. `bun.lock` is committed on purpose,
+# it is the reproducible resolution of package.json and replaces the old
+# npm package-lock.json.
+.venv/
+*.tsbuildinfo
+# Bundler output, produced by examples-frontend/videoroom/build.ts.
+dist/
+# Old npm/webpack artifacts, kept ignored so a stale checkout stays clean.
+package-lock.json
+npm-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# --- Editors and OS ---------------------------------------------------------
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.tmp/
+*.swp
+*~

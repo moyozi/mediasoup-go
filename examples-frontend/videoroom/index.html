@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>mediasoupgo videoroom example</title>
+	<style>
+		:root {
+			color-scheme: light dark;
+		}
+
+		body {
+			margin: 0;
+			font-family: system-ui, sans-serif;
+		}
+
+		header {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 0.5rem;
+			align-items: center;
+			padding: 0.5rem 1rem;
+			border-bottom: 1px solid #8884;
+		}
+
+		button {
+			padding: 0.35rem 0.7rem;
+			cursor: pointer;
+		}
+
+		#status {
+			font-size: 0.85rem;
+			opacity: 0.8;
+		}
+
+		#container {
+			display: flex;
+			flex-wrap: wrap;
+		}
+
+		figure {
+			margin: 0;
+			width: 30vw;
+			min-width: 240px;
+			padding: 0.25rem;
+			box-sizing: border-box;
+		}
+
+		figure.speaking {
+			outline: 2px solid #2ecc71;
+		}
+
+		figure.active-speaker {
+			box-shadow: 0 0 0 3px #3498db;
+		}
+
+		video {
+			max-width: 100%;
+			background: #000;
+		}
+
+		.audio-meter {
+			height: 8px;
+			margin-top: 0.25rem;
+			border-radius: 4px;
+			background: #8883;
+			overflow: hidden;
+		}
+
+		.audio-meter-fill {
+			height: 100%;
+			width: 0;
+			background: linear-gradient(90deg, #2ecc71, #f1c40f, #e74c3c);
+			transition: width 0.15s linear;
+		}
+
+		.volume-label {
+			margin-left: 0.4rem;
+			font-size: 0.75rem;
+			opacity: 0.8;
+			font-variant-numeric: tabular-nums;
+		}
+
+		.badge {
+			margin-left: 0.4rem;
+			padding: 0 0.3rem;
+			border-radius: 3px;
+			background: #e74c3c;
+			color: #fff;
+			font-size: 0.7rem;
+		}
+
+		.active-speaker-badge {
+			background: #3498db;
+		}
+
+		input[type="number"] {
+			width: 7rem;
+		}
+
+		#log {
+			height: 9rem;
+			overflow-y: auto;
+			padding: 0.5rem 1rem;
+			font-family: ui-monospace, monospace;
+			font-size: 0.75rem;
+			border-top: 1px solid #8884;
+			white-space: pre-wrap;
+		}
+	</style>
+</head>
+<body>
+<header>
+	<button id="publish" type="button">Publish</button>
+	<button id="publish-simulcast" type="button">Publish simulcast</button>
+	<button id="publish-svc" type="button">Publish SVC</button>
+	<button id="stop" type="button">Stop publishing</button>
+	<button id="send-data" type="button">Send data</button>
+	<label>Max bitrate <input id="bitrate-limit" type="number" min="10000" step="10000" value="300000"></label>
+	<button id="limit-bandwidth" type="button">Limit bandwidth</button>
+	<button id="get-stats" type="button">Get stats</button>
+	<button id="close" type="button">Close</button>
+	<span id="status">connecting...</span>
+</header>
+<div id="container">
+	<figure>
+		<video id="preview-send" muted controls playsinline></video>
+		<figcaption>You</figcaption>
+	</figure>
+</div>
+<div id="log"></div>
+<script type="module" src="dist/bundle.js"></script>
+</body>
+</html>

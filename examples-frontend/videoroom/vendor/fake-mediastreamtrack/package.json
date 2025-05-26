@@ -1,0 +1,8 @@
+{
+  "name": "fake-mediastreamtrack",
+  "version": "2.2.1",
+  "description": "Minimal offline stub for fake-mediastreamtrack",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "ISC"
+}
