@@ -5,8 +5,8 @@ package Transport
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__DataProducer "mediasoupgo/internal/FBS/DataProducer"
-	FBS__SctpParameters "mediasoupgo/internal/FBS/SctpParameters"
+	FBS__DataProducer "github.com/moyozi/mediasoup/internal/FBS/DataProducer"
+	FBS__SctpParameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
 )
 
 type ProduceDataRequestT struct {

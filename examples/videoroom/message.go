@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"mediasoupgo"
+	"github.com/moyozi/mediasoup"
 )
 
 type (
@@ -24,11 +24,11 @@ type ServerMessage struct {
 }
 
 type TransportOptions struct {
-	ID             TransportId                 `json:"id"`
-	DtlsParameters mediasoupgo.DtlsParameters  `json:"dtlsParameters"`
-	IceCandidates  []*mediasoupgo.IceCandidate `json:"iceCandidates"`
-	IceParameters  mediasoupgo.IceParameters   `json:"iceParameters"`
-	SctpParameters *mediasoupgo.SctpParameters `json:"sctpParameters,omitempty"`
+	ID             TransportId               `json:"id"`
+	DtlsParameters mediasoup.DtlsParameters  `json:"dtlsParameters"`
+	IceCandidates  []*mediasoup.IceCandidate `json:"iceCandidates"`
+	IceParameters  mediasoup.IceParameters   `json:"iceParameters"`
+	SctpParameters *mediasoup.SctpParameters `json:"sctpParameters,omitempty"`
 }
 
 type (
@@ -39,7 +39,7 @@ type (
 		ParticipantID            ParticipantId                `json:"participantId"`
 		ConsumerTransportOptions TransportOptions             `json:"consumerTransportOptions"`
 		ProducerTransportOptions TransportOptions             `json:"producerTransportOptions"`
-		RouterRtpCapabilities    mediasoupgo.RtpCapabilities  `json:"routerRtpCapabilities"`
+		RouterRtpCapabilities    mediasoup.RtpCapabilities    `json:"routerRtpCapabilities"`
 		ExistingProducers        []ServerMessageProducerAdded `json:"existingProducers"`
 	}
 )
@@ -91,26 +91,26 @@ type ServerMessageTransportStatsPayload struct {
 }
 
 type ServerMessageConsumed struct {
-	Action         string                    `json:"action"`
-	ID             ConsumerId                `json:"id"`
-	ProducerID     ProducerId                `json:"producerId"`
-	Kind           mediasoupgo.MediaKind     `json:"kind"`
-	Type           string                    `json:"type,omitempty"`
-	RtpParameters  mediasoupgo.RtpParameters `json:"rtpParameters"`
-	ProducerPaused bool                      `json:"producerPaused"`
+	Action         string                  `json:"action"`
+	ID             ConsumerId              `json:"id"`
+	ProducerID     ProducerId              `json:"producerId"`
+	Kind           mediasoup.MediaKind     `json:"kind"`
+	Type           string                  `json:"type,omitempty"`
+	RtpParameters  mediasoup.RtpParameters `json:"rtpParameters"`
+	ProducerPaused bool                    `json:"producerPaused"`
 }
 
 // ServerMessageConsumersAdded is sent after Consume data: when a single producer
 // results in several consumers (e.g. several data consumers) the server reports
 // the whole list at once so the client does not have to guess.
 type ServerMessageDataProducerAdded struct {
-	Action               string                            `json:"action"`
-	ParticipantID        ParticipantId                     `json:"participantId"`
-	DataProducerID       DataProducerId                    `json:"dataProducerId"`
-	SctpStreamParameters *mediasoupgo.SctpStreamParameters `json:"sctpStreamParameters"`
-	Label                string                            `json:"label"`
-	Protocol             string                            `json:"protocol"`
-	Paused               bool                              `json:"paused"`
+	Action               string                          `json:"action"`
+	ParticipantID        ParticipantId                   `json:"participantId"`
+	DataProducerID       DataProducerId                  `json:"dataProducerId"`
+	SctpStreamParameters *mediasoup.SctpStreamParameters `json:"sctpStreamParameters"`
+	Label                string                          `json:"label"`
+	Protocol             string                          `json:"protocol"`
+	Paused               bool                            `json:"paused"`
 }
 
 type ServerMessageDataProducerRemoved struct {
@@ -125,13 +125,13 @@ type ServerMessageDataProduced struct {
 }
 
 type ServerMessageDataConsumed struct {
-	Action               string                            `json:"action"`
-	ID                   DataConsumerId                    `json:"id"`
-	DataProducerID       DataProducerId                    `json:"dataProducerId"`
-	SctpStreamParameters *mediasoupgo.SctpStreamParameters `json:"sctpStreamParameters"`
-	Label                string                            `json:"label"`
-	Protocol             string                            `json:"protocol"`
-	Paused               bool                              `json:"paused"`
+	Action               string                          `json:"action"`
+	ID                   DataConsumerId                  `json:"id"`
+	DataProducerID       DataProducerId                  `json:"dataProducerId"`
+	SctpStreamParameters *mediasoup.SctpStreamParameters `json:"sctpStreamParameters"`
+	Label                string                          `json:"label"`
+	Protocol             string                          `json:"protocol"`
+	Paused               bool                            `json:"paused"`
 }
 
 // ServerMessageConsumersClosed is sent when a consumer was closed server side
@@ -179,42 +179,42 @@ type ClientMessage struct {
 
 // wire envelope used while dispatching, keeps the parsing in one place.
 type clientEnvelope struct {
-	Action               string                            `json:"action"`
-	RtpCapabilities      mediasoupgo.RtpCapabilities       `json:"rtpCapabilities"`
-	DtlsParameters       mediasoupgo.DtlsParameters        `json:"dtlsParameters"`
-	Kind                 mediasoupgo.MediaKind             `json:"kind"`
-	RtpParameters        mediasoupgo.RtpParameters         `json:"rtpParameters"`
-	SctpStreamParameters *mediasoupgo.SctpStreamParameters `json:"sctpStreamParameters"`
-	ProducerID           ProducerId                        `json:"producerId"`
-	DataProducerID       DataProducerId                    `json:"dataProducerId"`
-	ID                   string                            `json:"id"`
-	Label                string                            `json:"label"`
-	Protocol             string                            `json:"protocol"`
-	Paused               *bool                             `json:"paused"`
-	Payload              json.RawMessage                   `json:"payload"`
-	Bitrate              int                               `json:"bitrate"`
+	Action               string                          `json:"action"`
+	RtpCapabilities      mediasoup.RtpCapabilities       `json:"rtpCapabilities"`
+	DtlsParameters       mediasoup.DtlsParameters        `json:"dtlsParameters"`
+	Kind                 mediasoup.MediaKind             `json:"kind"`
+	RtpParameters        mediasoup.RtpParameters         `json:"rtpParameters"`
+	SctpStreamParameters *mediasoup.SctpStreamParameters `json:"sctpStreamParameters"`
+	ProducerID           ProducerId                      `json:"producerId"`
+	DataProducerID       DataProducerId                  `json:"dataProducerId"`
+	ID                   string                          `json:"id"`
+	Label                string                          `json:"label"`
+	Protocol             string                          `json:"protocol"`
+	Paused               *bool                           `json:"paused"`
+	Payload              json.RawMessage                 `json:"payload"`
+	Bitrate              int                             `json:"bitrate"`
 }
 
 // Specific client message types
 type ClientMessageInit struct {
-	RtpCapabilities mediasoupgo.RtpCapabilities `json:"rtpCapabilities"`
-	Action          string                      `json:"action"`
+	RtpCapabilities mediasoup.RtpCapabilities `json:"rtpCapabilities"`
+	Action          string                    `json:"action"`
 }
 
 type ClientMessageConnectProducerTransport struct {
-	DtlsParameters mediasoupgo.DtlsParameters `json:"dtlsParameters"`
-	Action         string                     `json:"action"`
+	DtlsParameters mediasoup.DtlsParameters `json:"dtlsParameters"`
+	Action         string                   `json:"action"`
 }
 
 type ClientMessageProduce struct {
-	Kind          mediasoupgo.MediaKind     `json:"kind"`
-	RtpParameters mediasoupgo.RtpParameters `json:"rtpParameters"`
-	Action        string                    `json:"action"`
+	Kind          mediasoup.MediaKind     `json:"kind"`
+	RtpParameters mediasoup.RtpParameters `json:"rtpParameters"`
+	Action        string                  `json:"action"`
 }
 
 type ClientMessageConnectConsumerTransport struct {
-	DtlsParameters mediasoupgo.DtlsParameters `json:"dtlsParameters"`
-	Action         string                     `json:"action"`
+	DtlsParameters mediasoup.DtlsParameters `json:"dtlsParameters"`
+	Action         string                   `json:"action"`
 }
 
 type ClientMessageConsume struct {

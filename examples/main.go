@@ -5,13 +5,13 @@ import (
 	"log/slog"
 	"time"
 
-	"mediasoupgo"
+	"github.com/moyozi/mediasoup"
 )
 
 func main() {
-	w := mediasoupgo.NewWorker(&mediasoupgo.WorkerSettings{
-		LogLevel:             new(mediasoupgo.Debug),
-		LogTags:              mediasoupgo.DefaultLogTags(),
+	w := mediasoup.NewWorker(&mediasoup.WorkerSettings{
+		LogLevel:             new(mediasoup.Debug),
+		LogTags:              mediasoup.DefaultLogTags(),
 		RTCMinPort:           nil,
 		RTCMaxPort:           nil,
 		DTLSCertificateFile:  nil,
@@ -25,16 +25,16 @@ func main() {
 	slog.Info("GetResourceUsage", "resp", usage, "err", err)
 
 	w.UpdateSettings(
-		&mediasoupgo.WorkerUpdateableSettings{
-			LogLevel: string(mediasoupgo.Debug),
-			LogTags:  []string{string(mediasoupgo.Message)},
+		&mediasoup.WorkerUpdateableSettings{
+			LogLevel: string(mediasoup.Debug),
+			LogTags:  []string{string(mediasoup.Message)},
 		},
 	)
 	server, err := w.CreateWebRtcServer(
-		&mediasoupgo.WebRtcServerOption{
-			ListenInfos: []*mediasoupgo.TransportListenInfo{
+		&mediasoup.WebRtcServerOption{
+			ListenInfos: []*mediasoup.TransportListenInfo{
 				{
-					Protocol:         mediasoupgo.UDPTransportProtocol,
+					Protocol:         mediasoup.UDPTransportProtocol,
 					IP:               "0.0.0.0",
 					AnnouncedAddress: new("127.0.0.1"),
 					Port:             new(uint16(2233)),
@@ -47,26 +47,26 @@ func main() {
 		})
 
 	slog.Info("createWebrtcserver", "server", server, "error", err)
-	router, err := w.CreateRouter(&mediasoupgo.RouterOption{
-		MediaCodecs: []*mediasoupgo.RtpCodecCapability{
+	router, err := w.CreateRouter(&mediasoup.RouterOption{
+		MediaCodecs: []*mediasoup.RtpCodecCapability{
 			{
 				PreferredPayloadType: nil,
-				Kind:                 mediasoupgo.AudioMediaKind,
+				Kind:                 mediasoup.AudioMediaKind,
 				MimeType:             "audio/opus",
 				ClockRate:            48000,
 				Channels:             new(byte(2)),
-				RTCPFeedback: []*mediasoupgo.RtcpFeedback{
+				RTCPFeedback: []*mediasoup.RtcpFeedback{
 					{Type: "nack"},
 					{Type: "transport-cc"},
 				},
 			},
 		},
-		AppData: mediasoupgo.RouterAppData{},
+		AppData: mediasoup.RouterAppData{},
 	})
 	slog.Info("createRouter", "router", router, "err", err)
 	// router
 	webrtcTrans, err := router.CreateWebRtcTransport(
-		&mediasoupgo.WebRtcTransportOptions{
+		&mediasoup.WebRtcTransportOptions{
 			EnableUdp:                       new(true),
 			EnableTcp:                       new(true),
 			PreferUdp:                       nil,
@@ -78,7 +78,7 @@ func main() {
 			MaxReceiveMessageSize:           nil,
 			SctpSendBufferSize:              nil,
 			AppData:                         map[string]any{},
-			WebRtcTransportListen: &mediasoupgo.WebRtcTransportListen{
+			WebRtcTransportListen: &mediasoup.WebRtcTransportListen{
 				WebRtcServer: server,
 			},
 		},
@@ -86,20 +86,20 @@ func main() {
 
 	fmt.Println(webrtcTrans, err)
 
-	e := webrtcTrans.Connect(mediasoupgo.DtlsParameters{
-		Role: new(mediasoupgo.ClientDtlsRole),
-		Fingerprints: []mediasoupgo.DtlsFingerprint{{
-			Algorithm: mediasoupgo.SHA256FingerprintAlgorithm,
+	e := webrtcTrans.Connect(mediasoup.DtlsParameters{
+		Role: new(mediasoup.ClientDtlsRole),
+		Fingerprints: []mediasoup.DtlsFingerprint{{
+			Algorithm: mediasoup.SHA256FingerprintAlgorithm,
 			Value:     "A3:31:B9:80:7C:DD:36:0C:E3:8A:10:7C:D9:F0:40:33:80:EA:78:68:54:63:D4:6D:DA:42:05:CC:A7:B3:56:E8",
 		}},
 	})
 	fmt.Println(e)
-	producer, err := webrtcTrans.Produce(&mediasoupgo.ProducerOptions{
+	producer, err := webrtcTrans.Produce(&mediasoup.ProducerOptions{
 		ID:   nil,
-		Kind: mediasoupgo.AudioMediaKind,
-		RTPParameters: mediasoupgo.RtpParameters{
+		Kind: mediasoup.AudioMediaKind,
+		RTPParameters: mediasoup.RtpParameters{
 			MID: new("0"),
-			Codecs: []*mediasoupgo.RtpCodecParameters{
+			Codecs: []*mediasoup.RtpCodecParameters{
 				{
 					PayloadType: 111,
 					MimeType:    "audio/opus",
@@ -109,47 +109,47 @@ func main() {
 						"minptime":     10,
 						"useinbandfec": 1,
 					},
-					RTCPFeedback: []*mediasoupgo.RtcpFeedback{
+					RTCPFeedback: []*mediasoup.RtcpFeedback{
 						{Type: "nack"},
 						{Type: "transport-cc"},
 					},
 				},
 			},
-			HeaderExtensions: []*mediasoupgo.RtpHeaderExtensionParameters{
+			HeaderExtensions: []*mediasoup.RtpHeaderExtensionParameters{
 				{
-					URI:     mediasoupgo.SSRCAudioLevelRtpHeaderExtensionUri,
+					URI:     mediasoup.SSRCAudioLevelRtpHeaderExtensionUri,
 					ID:      1,
 					Encrypt: new(false),
 				},
 				{
-					URI:     mediasoupgo.TransportWideCC01RtpHeaderExtensionUri,
+					URI:     mediasoup.TransportWideCC01RtpHeaderExtensionUri,
 					ID:      2,
 					Encrypt: new(false),
 				},
 				{
-					URI:     mediasoupgo.AbsSendTimeRtpHeaderExtensionUri,
+					URI:     mediasoup.AbsSendTimeRtpHeaderExtensionUri,
 					ID:      3,
 					Encrypt: new(false),
 				},
 				{
-					URI:     mediasoupgo.MIDRtpHeaderExtensionUri,
+					URI:     mediasoup.MIDRtpHeaderExtensionUri,
 					ID:      4,
 					Encrypt: new(false),
 				},
 			},
-			Encodings: []*mediasoupgo.RtpEncodingParameters{
+			Encodings: []*mediasoup.RtpEncodingParameters{
 				{
 					SSRC:                  new(uint32(1320542560)),
 					RID:                   new("0"),
 					CodecPayloadType:      new(byte(111)),
-					RTX:                   &mediasoupgo.RTX{SSRC: 1320542560},
+					RTX:                   &mediasoup.RTX{SSRC: 1320542560},
 					DTX:                   new(false),
 					ScalabilityMode:       nil,
 					ScaleResolutionDownBy: nil,
 					MaxBitrate:            new(uint64(2312312312)),
 				},
 			},
-			RTCP: &mediasoupgo.RtcpParameters{
+			RTCP: &mediasoup.RtcpParameters{
 				CNAME:       new("0vcOi94DjwS/4A/x"),
 				ReducedSize: new(true),
 			},

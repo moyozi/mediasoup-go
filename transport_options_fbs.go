@@ -1,7 +1,7 @@
-package mediasoupgo
+package mediasoup
 
 import (
-	transport "mediasoupgo/internal/FBS/Transport"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
 )
 
 // SCTP option defaults, mirroring the mediasoup Node.js ones.

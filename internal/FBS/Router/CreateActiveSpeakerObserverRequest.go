@@ -5,7 +5,7 @@ package Router
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__ActiveSpeakerObserver "mediasoupgo/internal/FBS/ActiveSpeakerObserver"
+	FBS__ActiveSpeakerObserver "github.com/moyozi/mediasoup/internal/FBS/ActiveSpeakerObserver"
 )
 
 type CreateActiveSpeakerObserverRequestT struct {

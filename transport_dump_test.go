@@ -1,15 +1,15 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	common "mediasoupgo/internal/FBS/Common"
-	fbsplaintransport "mediasoupgo/internal/FBS/PlainTransport"
-	rtpparameters "mediasoupgo/internal/FBS/RtpParameters"
-	fbsrtstream "mediasoupgo/internal/FBS/RtpStream"
-	fbssrtpparameters "mediasoupgo/internal/FBS/SrtpParameters"
-	transport "mediasoupgo/internal/FBS/Transport"
-	fbswebrtctransport "mediasoupgo/internal/FBS/WebRtcTransport"
+	common "github.com/moyozi/mediasoup/internal/FBS/Common"
+	fbsplaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
+	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	fbsrtstream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
+	fbssrtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
 )
 
 // TestToFbsRtpParametersAlwaysSerializesRequiredVectors asserts that codecs,

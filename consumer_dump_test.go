@@ -1,17 +1,17 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	common "mediasoupgo/internal/FBS/Common"
-	fbsconsumer "mediasoupgo/internal/FBS/Consumer"
-	fbsproducer "mediasoupgo/internal/FBS/Producer"
-	rtpparameters "mediasoupgo/internal/FBS/RtpParameters"
-	fbsrtstream "mediasoupgo/internal/FBS/RtpStream"
-	fbsrtxstream "mediasoupgo/internal/FBS/RtxStream"
-	fbssctpassociation "mediasoupgo/internal/FBS/SctpAssociation"
-	sctpparameters "mediasoupgo/internal/FBS/SctpParameters"
-	transport "mediasoupgo/internal/FBS/Transport"
+	common "github.com/moyozi/mediasoup/internal/FBS/Common"
+	fbsconsumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
+	fbsproducer "github.com/moyozi/mediasoup/internal/FBS/Producer"
+	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	fbsrtstream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
+	fbsrtxstream "github.com/moyozi/mediasoup/internal/FBS/RtxStream"
+	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
+	sctpparameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
 )
 
 // newFbsRtpStreamDump builds a RtpStream.DumpT with the given ssrc/rid.

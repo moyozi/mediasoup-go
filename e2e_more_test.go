@@ -3,7 +3,7 @@
 // Extra e2e tests covering more of the object model and methods than
 // e2e_test.go. They reuse the helpers defined there (e2eWorker, e2eRouter,
 // e2eWebRtcTransport, runWithTimeout, e2eOpusRtpParameters, e2eOpusCodecs).
-package mediasoupgo
+package mediasoup
 
 import (
 	"context"

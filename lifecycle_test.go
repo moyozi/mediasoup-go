@@ -1,4 +1,4 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"os"
@@ -6,11 +6,11 @@ import (
 
 	// The package is aliased because the tests below use "consumer" as a
 	// variable name.
-	fbsconsumer "mediasoupgo/internal/FBS/Consumer"
-	dataconsumer "mediasoupgo/internal/FBS/DataConsumer"
-	"mediasoupgo/internal/FBS/Notification"
-	fbsproducer "mediasoupgo/internal/FBS/Producer"
-	"mediasoupgo/internal/events"
+	fbsconsumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
+	dataconsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	fbsproducer "github.com/moyozi/mediasoup/internal/FBS/Producer"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 // These tests exercise the object life cycle (Close / TransportClosed /
@@ -438,8 +438,11 @@ func TestDataProducerCloseIsIdempotent(t *testing.T) {
 
 // TestDataProducerPauseResume verifies the observer events of the DataProducer
 // pause / resume pair.
+//
+// 用 okChannel：Pause()/Resume() 现在会把 worker 请求的错误返回出去
+// （对齐官方 await），而 lifecycleChannel() 的 writer 已关闭必然会失败。
 func TestDataProducerPauseResume(t *testing.T) {
-	channel := lifecycleChannel()
+	channel := okChannel(t)
 	dp := NewDataProducer(
 		DataProducerInternal{dataProducerId: "dp"},
 		&DataProducerData{typ: SCTPDataProducerType},
@@ -452,8 +455,12 @@ func TestDataProducerPauseResume(t *testing.T) {
 	dp.Observer().On("pause", func(DataProducerObserverEvents) { pauses++ })
 	dp.Observer().On("resume", func(DataProducerObserverEvents) { resumes++ })
 
-	dp.Pause()
-	dp.Pause()
+	if err := dp.Pause(); err != nil {
+		t.Fatalf("Pause() error = %v", err)
+	}
+	if err := dp.Pause(); err != nil {
+		t.Fatalf("Pause() (2nd) error = %v", err)
+	}
 
 	if !dp.Paused() {
 		t.Error("Paused() = false, want true after Pause()")
@@ -463,8 +470,12 @@ func TestDataProducerPauseResume(t *testing.T) {
 		t.Errorf("observer pause emitted %d times, want 1", pauses)
 	}
 
-	dp.Resume()
-	dp.Resume()
+	if err := dp.Resume(); err != nil {
+		t.Fatalf("Resume() error = %v", err)
+	}
+	if err := dp.Resume(); err != nil {
+		t.Fatalf("Resume() (2nd) error = %v", err)
+	}
 
 	if dp.Paused() {
 		t.Error("Paused() = true, want false after Resume()")
@@ -472,6 +483,33 @@ func TestDataProducerPauseResume(t *testing.T) {
 
 	if resumes != 1 {
 		t.Errorf("observer resume emitted %d times, want 1", resumes)
+	}
+}
+
+// TestDataProducerPauseResumePropagatesWorkerError 验证 Pause()/Resume()
+// 在 worker 请求失败时把错误返回给调用方。
+//
+// 官方 await channel.request() 会 reject；旧 Go 实现丢掉了返回值，
+// 调用方以为已暂停而 worker 仍在发数据。
+func TestDataProducerPauseResumePropagatesWorkerError(t *testing.T) {
+	channel := lifecycleChannel() // writer closed → 请求必然失败
+	dp := NewDataProducer(
+		DataProducerInternal{dataProducerId: "dp"},
+		&DataProducerData{typ: SCTPDataProducerType},
+		channel,
+		false,
+		AppData{},
+	)
+
+	if err := dp.Pause(); err == nil {
+		t.Error("Pause() error = nil, want the channel error")
+	}
+	if dp.Paused() {
+		t.Error("Paused() = true，失败的 Pause() 不该改状态")
+	}
+
+	if err := dp.Resume(); err == nil {
+		t.Error("Resume() error = nil, want the channel error")
 	}
 }
 
@@ -963,8 +1001,10 @@ func TestConsumerLayersChangeNotification(t *testing.T) {
 		t.Errorf("layerschange emitted %d times, want 1", layersChange)
 	}
 
-	// A notification without layers clears the current layers and must not emit
-	// the event, like the Node.js implementation.
+	// A notification without layers clears the current layers. The event is
+	// still emitted, with zeroed layers — the Node.js implementation calls
+	// `this.safeEmit('layerschange', layers)` unconditionally, so consumers
+	// relying on it to detect "no layers any more" would otherwise hang.
 	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
 		HandlerId: "consumer-id",
 		Event:     Notification.EventCONSUMER_LAYERS_CHANGE,
@@ -979,8 +1019,9 @@ func TestConsumerLayersChangeNotification(t *testing.T) {
 			consumer.CurrentLayers())
 	}
 
-	if layersChange != 1 {
-		t.Errorf("layerschange emitted %d times, want 1 (no layers means no event)", layersChange)
+	if layersChange != 2 {
+		t.Errorf("layerschange emitted %d times, want 2 (no layers still emits, like Node.js)",
+			layersChange)
 	}
 }
 

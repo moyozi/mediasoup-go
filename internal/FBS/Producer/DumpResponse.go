@@ -5,8 +5,8 @@ package Producer
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__RtpParameters "mediasoupgo/internal/FBS/RtpParameters"
-	FBS__RtpStream "mediasoupgo/internal/FBS/RtpStream"
+	FBS__RtpParameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	FBS__RtpStream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
 )
 
 type DumpResponseT struct {

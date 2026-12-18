@@ -1,9 +1,9 @@
-package mediasoupgo
+package mediasoup
 
 import (
-	fbsaudiolevelobserver "mediasoupgo/internal/FBS/AudioLevelObserver"
-	"mediasoupgo/internal/FBS/Notification"
-	"mediasoupgo/internal/events"
+	fbsaudiolevelobserver "github.com/moyozi/mediasoup/internal/FBS/AudioLevelObserver"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ AudioLevelObserver = &audioLevelObserverImpl{}

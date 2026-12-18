@@ -6,10 +6,10 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 	"strconv"
 
-	FBS__Log "mediasoupgo/internal/FBS/Log"
-	FBS__Notification "mediasoupgo/internal/FBS/Notification"
-	FBS__Request "mediasoupgo/internal/FBS/Request"
-	FBS__Response "mediasoupgo/internal/FBS/Response"
+	FBS__Log "github.com/moyozi/mediasoup/internal/FBS/Log"
+	FBS__Notification "github.com/moyozi/mediasoup/internal/FBS/Notification"
+	FBS__Request "github.com/moyozi/mediasoup/internal/FBS/Request"
+	FBS__Response "github.com/moyozi/mediasoup/internal/FBS/Response"
 )
 
 type Body byte

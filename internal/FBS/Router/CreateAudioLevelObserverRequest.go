@@ -5,7 +5,7 @@ package Router
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__AudioLevelObserver "mediasoupgo/internal/FBS/AudioLevelObserver"
+	FBS__AudioLevelObserver "github.com/moyozi/mediasoup/internal/FBS/AudioLevelObserver"
 )
 
 type CreateAudioLevelObserverRequestT struct {

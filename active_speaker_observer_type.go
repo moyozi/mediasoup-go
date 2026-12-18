@@ -1,6 +1,6 @@
-package mediasoupgo
+package mediasoup
 
-import "mediasoupgo/internal/events"
+import "github.com/moyozi/mediasoup/internal/events"
 
 // ActiveSpeakerObserver interface definition
 type ActiveSpeakerObserver interface {

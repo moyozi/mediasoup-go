@@ -1,12 +1,13 @@
-package mediasoupgo
+package mediasoup
 
 import (
-	"mediasoupgo/internal/FBS/Request"
-	webrtcserver "mediasoupgo/internal/FBS/WebRtcServer"
-	worker "mediasoupgo/internal/FBS/Worker"
-	"mediasoupgo/internal/events"
-	"mediasoupgo/internal/smap"
+	"sync"
 	"sync/atomic"
+
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	webrtcserver "github.com/moyozi/mediasoup/internal/FBS/WebRtcServer"
+	worker "github.com/moyozi/mediasoup/internal/FBS/Worker"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ WebRtcServer = &webRtcServerImpl{}
@@ -16,7 +17,8 @@ type webRtcServerImpl struct {
 	channel          *Channel
 	closed           atomic.Bool
 	appData          WebRtcServerAppData
-	webRtcTransports *smap.Map[string, WebRtcTransport]
+	mu               sync.RWMutex
+	webRtcTransports map[string]WebRtcTransport
 	observer         WebRtcServerObserver
 	events.EventEmmiter[WebRtcServerEvents]
 }
@@ -26,7 +28,7 @@ func NewWebRtcServer(id string, chnnel *Channel, appData WebRtcServerAppData) We
 		webRtcServerId:   id,
 		channel:          chnnel,
 		appData:          appData,
-		webRtcTransports: smap.New[string, WebRtcTransport](),
+		webRtcTransports: make(map[string]WebRtcTransport),
 		observer:         events.New[WebRtcServerObserverEvents](),
 		EventEmmiter:     events.New[WebRtcServerEvents](),
 	}
@@ -55,10 +57,9 @@ func (w *webRtcServerImpl) Observer() WebRtcServerObserver {
 }
 
 func (w *webRtcServerImpl) Close() {
-	if w.closed.Load() {
+	if !w.closed.CompareAndSwap(false, true) {
 		return
 	}
-	w.closed.Store(true)
 
 	w.channel.Request(
 		Request.MethodWORKER_WEBRTCSERVER_CLOSE,
@@ -68,27 +69,32 @@ func (w *webRtcServerImpl) Close() {
 		},
 		w.Id(),
 	)
-	w.webRtcTransports.Range(func(key string, value WebRtcTransport) bool {
+	w.mu.Lock()
+	transports := make([]WebRtcTransport, 0, len(w.webRtcTransports))
+	for _, transport := range w.webRtcTransports {
+		transports = append(transports, transport)
+	}
+	w.webRtcTransports = make(map[string]WebRtcTransport)
+	w.mu.Unlock()
 
-		value.ListenServerClosed()
+	for _, transport := range transports {
+		transport.ListenServerClosed()
 		w.observer.Emit(
 			"webrtctransportunhandled",
-			WebRtcServerObserverEvents{Webrtctransportunhandled: events.NewEvent1(value)},
+			WebRtcServerObserverEvents{Webrtctransportunhandled: events.NewEvent1(transport)},
 		)
-		return true
-	})
-	w.webRtcTransports = smap.New[string, WebRtcTransport]()
+	}
 	w.Emit("@close", WebRtcServerEvents{AtClose: struct{}{}})
 	w.observer.Emit("close", WebRtcServerObserverEvents{Close: struct{}{}})
 }
 
 func (w *webRtcServerImpl) WorkerClosed() {
-	if w.closed.Load() {
+	if !w.closed.CompareAndSwap(false, true) {
 		return
 	}
-
-	w.closed.Store(true)
-	w.webRtcTransports = smap.New[string, WebRtcTransport]()
+	w.mu.Lock()
+	w.webRtcTransports = make(map[string]WebRtcTransport)
+	w.mu.Unlock()
 	w.Emit("workerclose", WebRtcServerEvents{WorkerClose: struct{}{}})
 	w.observer.Emit("close", WebRtcServerObserverEvents{
 		Close: struct{}{},
@@ -96,12 +102,16 @@ func (w *webRtcServerImpl) WorkerClosed() {
 }
 
 func (w *webRtcServerImpl) HandleWebRtcTransport(webRtcTransport WebRtcTransport) {
-	w.webRtcTransports.Set(webRtcTransport.ID(), webRtcTransport)
+	w.mu.Lock()
+	w.webRtcTransports[webRtcTransport.ID()] = webRtcTransport
+	w.mu.Unlock()
 	w.observer.Emit("webrtctransporthandled", WebRtcServerObserverEvents{
 		Webrtctransporthandled: events.NewEvent1(webRtcTransport),
 	})
 	webRtcTransport.On("@close", func(arg WebRtcTransportEvents) {
-		w.webRtcTransports.Delete(webRtcTransport.ID())
+		w.mu.Lock()
+		delete(w.webRtcTransports, webRtcTransport.ID())
+		w.mu.Unlock()
 		w.observer.Emit(
 			"webrtctransportunhandled",
 			WebRtcServerObserverEvents{Webrtctransportunhandled: events.NewEvent1(webRtcTransport)},

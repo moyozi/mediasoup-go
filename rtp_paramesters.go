@@ -1,4 +1,4 @@
-package mediasoupgo
+package mediasoup
 
 type RtpCapabilities struct {
 	Codecs           []*RtpCodecCapability `json:"codecs"`

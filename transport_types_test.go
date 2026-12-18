@@ -1,13 +1,13 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	"mediasoupgo/internal/FBS/Notification"
-	fbssctpassociation "mediasoupgo/internal/FBS/SctpAssociation"
-	fbstransport "mediasoupgo/internal/FBS/Transport"
-	fbswebrtctransport "mediasoupgo/internal/FBS/WebRtcTransport"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
+	fbstransport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 // These tests cover the four Transport flavours and the WebRtcServer without a

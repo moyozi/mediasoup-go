@@ -1,10 +1,10 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	common "mediasoupgo/internal/FBS/Common"
-	router "mediasoupgo/internal/FBS/Router"
+	common "github.com/moyozi/mediasoup/internal/FBS/Common"
+	router "github.com/moyozi/mediasoup/internal/FBS/Router"
 )
 
 // TestParseRouterDumpResponse verifies parseRouterDumpResponse() against the

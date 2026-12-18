@@ -5,7 +5,7 @@ package Transport
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__Consumer "mediasoupgo/internal/FBS/Consumer"
+	FBS__Consumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
 )
 
 type ConsumeResponseT struct {

@@ -1,15 +1,15 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"strings"
 
-	common "mediasoupgo/internal/FBS/Common"
-	fbsdirecttransport "mediasoupgo/internal/FBS/DirectTransport"
-	fbspipetransport "mediasoupgo/internal/FBS/PipeTransport"
-	fbsplaintransport "mediasoupgo/internal/FBS/PlainTransport"
-	fbssctpassociation "mediasoupgo/internal/FBS/SctpAssociation"
-	transport "mediasoupgo/internal/FBS/Transport"
-	fbswebrtctransport "mediasoupgo/internal/FBS/WebRtcTransport"
+	common "github.com/moyozi/mediasoup/internal/FBS/Common"
+	fbsdirecttransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
+	fbspipetransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
+	fbsplaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
+	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
 )
 
 // parseBaseTransportStats mirrors parseBaseTransportStats() of the Node.js

@@ -5,7 +5,7 @@ package Transport
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__SctpAssociation "mediasoupgo/internal/FBS/SctpAssociation"
+	FBS__SctpAssociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
 )
 
 type SctpNegotiatedCapabilitiesNotificationT struct {

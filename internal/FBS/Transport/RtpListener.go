@@ -5,7 +5,7 @@ package Transport
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__Common "mediasoupgo/internal/FBS/Common"
+	FBS__Common "github.com/moyozi/mediasoup/internal/FBS/Common"
 )
 
 type RtpListenerT struct {

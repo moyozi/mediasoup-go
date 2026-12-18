@@ -1,14 +1,15 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"log/slog"
 	"strings"
+	"sync"
 
-	"mediasoupgo/internal/FBS/Notification"
-	producer "mediasoupgo/internal/FBS/Producer"
-	"mediasoupgo/internal/FBS/Request"
-	transport "mediasoupgo/internal/FBS/Transport"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	producer "github.com/moyozi/mediasoup/internal/FBS/Producer"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ Producer = &producerImpl{}
@@ -29,6 +30,12 @@ type producerImpl struct {
 
 	data *ProducerData
 
+	// stateMu 保护下面的可变状态。
+	//
+	// 写：worker 通知线程（PRODUCER_SCORE 改 score）、调用方 Pause()/Resume()
+	// 与 Close()；读：任意 goroutine 的 Paused()/Closed()/Score()。
+	// 官方 JS 单线程不需要锁，Go 必须加，否则 -race 报 DATA RACE。
+	stateMu  sync.RWMutex
 	closed   bool
 	paused   bool
 	appData  ProducerAppData
@@ -61,6 +68,9 @@ func (p *producerImpl) ID() string {
 
 // Whether the Producer is closed
 func (p *producerImpl) Closed() bool {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
 	return p.closed
 }
 
@@ -86,20 +96,32 @@ func (p *producerImpl) ConsumableRTPParameters() RtpParameters {
 
 // Whether the Producer is paused
 func (p *producerImpl) Paused() bool {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
 	return p.paused
 }
 
 // Producer score list
 func (p *producerImpl) Score() []*ProducerScore {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
 	return p.score
 }
 
 // App custom data
 func (p *producerImpl) AppData() AppData {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
 	return AppData(p.appData)
 }
 
 func (p *producerImpl) SetAppData(appData AppData) {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+
 	p.appData = ProducerAppData(appData)
 }
 
@@ -109,11 +131,24 @@ func (p *producerImpl) Observer() ProducerObserver {
 }
 
 // Close the Producer
-func (p *producerImpl) Close() {
+// markClosed 以原子方式把 closed 从 false 置为 true。
+// 返回 true 表示本次是"第一次"关闭，调用方应继续走关闭流程。
+func (p *producerImpl) markClosed() bool {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+
 	if p.closed {
-		return
+		return false
 	}
 	p.closed = true
+
+	return true
+}
+
+func (p *producerImpl) Close() {
+	if !p.markClosed() {
+		return
+	}
 	p.channel.RemoveAllListeners(events.EventName(p.producerId))
 	// TRANSPORT_CLOSE_PRODUCER is handled by the Transport, so the request must
 	// be sent to the Transport handler (as the Node.js implementation does).
@@ -130,10 +165,9 @@ func (p *producerImpl) Close() {
 // Transport was closed
 func (p *producerImpl) TransportClosed() {
 
-	if p.closed {
+	if !p.markClosed() {
 		return
 	}
-	p.closed = true
 	p.channel.RemoveAllListeners(events.EventName(p.producerId))
 	p.Emit("transportclose", ProducerEvents{TransportClose: struct{}{}})
 	p.observer.Emit("close", ProducerObserverEvents{Close: struct{}{}})
@@ -182,8 +216,11 @@ func (p *producerImpl) Pause() error {
 	if err != nil {
 		return err
 	}
+	p.stateMu.Lock()
 	wasPaused := p.paused
 	p.paused = true
+	p.stateMu.Unlock()
+
 	if !wasPaused {
 		p.observer.Emit("pause", ProducerObserverEvents{Pause: struct{}{}})
 	}
@@ -196,8 +233,11 @@ func (p *producerImpl) Resume() error {
 	if err != nil {
 		return err
 	}
+	p.stateMu.Lock()
 	wasPaused := p.paused
 	p.paused = false
+	p.stateMu.Unlock()
+
 	if wasPaused {
 		p.observer.Emit("resume", ProducerObserverEvents{Resume: struct{}{}})
 	}
@@ -220,12 +260,14 @@ func (p *producerImpl) EnableTraceEvent(types []ProducerTraceEventType) error {
 
 		events = append(events, eventType)
 	}
-	p.channel.Request(Request.MethodPRODUCER_ENABLE_TRACE_EVENT,
+	if _, err := p.channel.Request(Request.MethodPRODUCER_ENABLE_TRACE_EVENT,
 		&Request.BodyT{
 			Type:  Request.BodyProducer_EnableTraceEventRequest,
 			Value: &producer.EnableTraceEventRequestT{Events: events},
 		}, p.producerId,
-	)
+	); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -256,7 +298,9 @@ func (p *producerImpl) handleWorkerNotifications() {
 
 				scores = append(scores, s)
 			}
+			p.stateMu.Lock()
 			p.score = scores
+			p.stateMu.Unlock()
 			p.Emit("score", ProducerEvents{Score: events.NewEvent1(scores)})
 			p.observer.Emit("score", ProducerObserverEvents{Score: events.NewEvent1(scores)})
 			break
@@ -288,7 +332,7 @@ func (p *producerImpl) handleWorkerNotifications() {
 	})
 }
 func (p *producerImpl) handleListenerError() {
-	p.On("listrenererror", func(arg ProducerEvents) {
-		slog.Error("event listrener threw an error ")
+	p.On("listenererror", func(arg ProducerEvents) {
+		slog.Error("producer event listener threw an error")
 	})
 }

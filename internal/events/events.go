@@ -5,7 +5,6 @@ import (
 	"context"
 	"log"
 	"log/slog"
-	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -46,19 +45,35 @@ func (e Events[T]) CopyTo(emmiter EventEmmiter[T]) {
 }
 
 func New[T any]() EventEmmiter[T] {
-	return &emmiter[T]{maxListeners: DefaultMaxListeners, evtListeners: Events[T]{}}
+	return &emmiter[T]{
+		maxListeners: DefaultMaxListeners,
+		evtListeners: map[EventName][]listenerEntry[T]{},
+	}
 }
 
 var _ EventEmmiter[any] = &emmiter[any]{}
 
+// listenerEntry is one registered listener. Entries are immutable except for
+// fired (atomic), and the slice holding them is copy-on-write, so Emit can
+// iterate the snapshot without cloning or holding the lock.
+type listenerEntry[T any] struct {
+	id       uint64
+	identity uintptr
+	fn       Listener[T]
+	// fired is non-nil only for Once listeners. Keeping it behind a pointer
+	// avoids copying atomic.Bool when slices are copied on write.
+	fired *atomic.Bool
+}
+
 type emmiter[T any] struct {
 	maxListeners int
-	evtListeners Events[T]
+	evtListeners map[EventName][]listenerEntry[T]
+	nextID       uint64
 	mu           sync.RWMutex
 }
 
-func (e *emmiter[T]) AddListener(evt EventName, listener ...Listener[T]) {
-	if len(listener) == 0 {
+func (e *emmiter[T]) add(evt EventName, once bool, listeners ...Listener[T]) {
+	if len(listeners) == 0 {
 		return
 	}
 
@@ -66,27 +81,61 @@ func (e *emmiter[T]) AddListener(evt EventName, listener ...Listener[T]) {
 	defer e.mu.Unlock()
 
 	if e.evtListeners == nil {
-		e.evtListeners = Events[T]{}
+		e.evtListeners = map[EventName][]listenerEntry[T]{}
 	}
 
-	listeners := e.evtListeners[evt]
-
-	if e.maxListeners > 0 && e.listenerCount(listeners) >= e.maxListeners {
-		if EnableWarning {
-			log.Printf(`(events) warning: possible EventEmitter memory '
-                    leak detected. %d listeners added. '
-                    Use emitter.SetMaxListeners(n int) to increase limit.`, len(listeners))
+	existing := e.evtListeners[evt]
+	available := len(listeners)
+	if e.maxListeners > 0 {
+		remaining := e.maxListeners - len(existing)
+		if remaining <= 0 {
+			if EnableWarning {
+				log.Printf(
+					"(events) warning: possible EventEmitter memory leak detected. %d listeners added. Use emitter.SetMaxListeners(n int) to increase limit.",
+					len(listeners),
+				)
+			}
+			return
 		}
-		return
+		if available > remaining {
+			if EnableWarning {
+				log.Printf(
+					"(events) warning: possible EventEmitter memory leak detected. %d listeners added. Use emitter.SetMaxListeners(n int) to increase limit.",
+					len(listeners),
+				)
+			}
+			available = remaining
+		}
 	}
 
-	// The capacity (not the length) is seeded with maxListeners, so the initial
-	// slice holds no nil placeholder entries.
-	if listeners == nil && e.maxListeners > 0 {
-		listeners = make([]Listener[T], 0, e.maxListeners)
-	}
+	entries := make([]listenerEntry[T], len(existing), len(existing)+available)
+	copy(entries, existing)
+	added := 0
+	for _, listener := range listeners {
+		if listener == nil || added >= available {
+			continue
+		}
 
-	e.evtListeners[evt] = append(listeners, listener...)
+		var fired *atomic.Bool
+		if once {
+			fired = new(atomic.Bool)
+		}
+		entries = append(entries, listenerEntry[T]{
+			id:       e.nextID,
+			identity: listenerIdentity(listener),
+			fn:       listener,
+			fired:    fired,
+		})
+		e.nextID++
+		added++
+	}
+	if added > 0 {
+		e.evtListeners[evt] = entries
+	}
+}
+
+func (e *emmiter[T]) AddListener(evt EventName, listener ...Listener[T]) {
+	e.add(evt, false, listener...)
 }
 
 func (e *emmiter[T]) Emit(evt EventName, data T) {
@@ -99,18 +148,26 @@ func (e *emmiter[T]) Emit(evt EventName, data T) {
 	e.mu.RLock()
 	if e.evtListeners == nil {
 		e.mu.RUnlock()
-		return // has no listeners to emit/speak yet
+		return
 	}
 	listeners := e.evtListeners[evt]
-	list := slices.Clone(listeners)
 	e.mu.RUnlock()
-	// prevent deadlock caused by two level lock
-	for _, l := range list {
-		if l == nil {
+
+	// The slice is copy-on-write and entries are not mutated in place (apart
+	// from the atomic fired flag), so no clone is needed here.
+	for _, entry := range listeners {
+		if entry.fn == nil {
+			continue
+		}
+		if entry.fired != nil && !entry.fired.CompareAndSwap(false, true) {
 			continue
 		}
 
-		emitToListener(evt, l, data)
+		emitToListener(evt, entry.fn, data)
+
+		if entry.fired != nil {
+			e.removeByID(evt, entry.id)
+		}
 	}
 }
 
@@ -135,7 +192,6 @@ func (e *emmiter[T]) EventNames() []EventName {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	// Do not call e.Len() here: it takes the read lock again.
 	if len(e.evtListeners) == 0 {
 		return nil
 	}
@@ -158,91 +214,43 @@ func (e *emmiter[T]) GetMaxListeners() int {
 func (e *emmiter[T]) ListenerCount(evt EventName) (count int) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	evtListeners := e.evtListeners[evt]
 
-	return e.listenerCount(evtListeners)
-}
-
-func (e *emmiter[T]) listenerCount(evtListeners []Listener[T]) (count int) {
-	for _, l := range evtListeners {
-		if l == nil {
-			continue
+	for _, entry := range e.evtListeners[evt] {
+		if entry.fn != nil && !(entry.fired != nil && entry.fired.Load()) {
+			count++
 		}
-		count++
 	}
 
-	return
+	return count
 }
 
 func (e *emmiter[T]) Listeners(evt EventName) []Listener[T] {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	if e.evtListeners == nil {
+
+	entries := e.evtListeners[evt]
+	if len(entries) == 0 {
 		return nil
 	}
+
 	var listeners []Listener[T]
-	if evtListeners := e.evtListeners[evt]; evtListeners != nil {
-		// do not pass any inactive/removed listeners(nil)
-		for _, l := range evtListeners {
-			if l == nil {
-				continue
-			}
-
-			listeners = append(listeners, l)
+	for _, entry := range entries {
+		if entry.fn == nil || (entry.fired != nil && entry.fired.Load()) {
+			continue
 		}
 
-		if len(listeners) > 0 {
-			return listeners
-		}
+		listeners = append(listeners, entry.fn)
 	}
 
-	return nil
+	return listeners
 }
 
 func (e *emmiter[T]) On(evt EventName, listener ...Listener[T]) {
 	e.AddListener(evt, listener...)
 }
 
-type oneTimelistener[T any] struct {
-	evt        EventName
-	emitter    *emmiter[T]
-	listener   Listener[T]
-	fired      int32
-	executeRef Listener[T]
-}
-
-func (l *oneTimelistener[T]) execute(vals T) {
-	if !atomic.CompareAndSwapInt32(&l.fired, 0, 1) {
-		return
-	}
-
-	// Remove the listener before running it (synchronously), so it is already
-	// gone when Emit() returns and no goroutine is left behind to race with a
-	// later registration.
-	// Note: Emit() iterates over a snapshot taken while holding the read lock
-	// and without it, so mutating the listeners here does not deadlock.
-	l.emitter.RemoveListener(l.evt, l.executeRef)
-
-	l.listener(vals)
-}
-
 func (e *emmiter[T]) Once(evt EventName, listener ...Listener[T]) {
-	if len(listener) == 0 {
-		return
-	}
-
-	var modifiedListeners []Listener[T]
-
-	for _, listener := range listener {
-		oneTime := &oneTimelistener[T]{
-			evt:      evt,
-			emitter:  e,
-			listener: listener,
-		}
-		oneTime.executeRef = oneTime.execute
-		modifiedListeners = append(modifiedListeners, oneTime.executeRef)
-	}
-	e.AddListener(evt, modifiedListeners...)
+	e.add(evt, true, listener...)
 }
 
 func (e *emmiter[T]) RemoveAllListeners(evt EventName) bool {
@@ -250,13 +258,41 @@ func (e *emmiter[T]) RemoveAllListeners(evt EventName) bool {
 	defer e.mu.Unlock()
 
 	if e.evtListeners == nil {
-		return false // has nothing to remove
+		return false
 	}
 
 	if listeners, ok := e.evtListeners[evt]; ok {
-		count := e.listenerCount(listeners)
+		count := 0
+		for _, entry := range listeners {
+			if entry.fn != nil {
+				count++
+			}
+		}
 		delete(e.evtListeners, evt)
 		return count > 0
+	}
+
+	return false
+}
+
+func (e *emmiter[T]) removeByID(evt EventName, id uint64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	listeners := e.evtListeners[evt]
+	for idx, entry := range listeners {
+		if entry.id != id {
+			continue
+		}
+		if len(listeners) <= 1 {
+			delete(e.evtListeners, evt)
+			return true
+		}
+		next := make([]listenerEntry[T], 0, len(listeners)-1)
+		next = append(next, listeners[:idx]...)
+		next = append(next, listeners[idx+1:]...)
+		e.evtListeners[evt] = next
+		return true
 	}
 
 	return false
@@ -267,6 +303,8 @@ func (e *emmiter[T]) RemoveListener(evt EventName, listener Listener[T]) bool {
 		return false
 	}
 
+	wanted := listenerIdentity(listener)
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -275,22 +313,13 @@ func (e *emmiter[T]) RemoveListener(evt EventName, listener Listener[T]) bool {
 	}
 
 	listeners := e.evtListeners[evt]
-
-	if listeners == nil {
-		return false
-	}
-
 	idx := -1
-	wanted := listenerIdentity(listener)
-
-	for index, item := range listeners {
-		// Skip the empty slots AddListener() may leave behind.
-		if item == nil {
+	for i, item := range listeners {
+		if item.fn == nil {
 			continue
 		}
-
-		if listenerIdentity(item) == wanted {
-			idx = index
+		if item.identity == wanted {
+			idx = i
 			break
 		}
 	}
@@ -301,17 +330,13 @@ func (e *emmiter[T]) RemoveListener(evt EventName, listener Listener[T]) bool {
 
 	if len(listeners) <= 1 {
 		delete(e.evtListeners, evt)
-
 		return true
 	}
 
-	// Remove the entry without leaving a hole, so the max listeners accounting
-	// keeps working.
-	modifiedListeners := make([]Listener[T], 0, len(listeners)-1)
-	modifiedListeners = append(modifiedListeners, listeners[:idx]...)
-	modifiedListeners = append(modifiedListeners, listeners[idx+1:]...)
-
-	e.evtListeners[evt] = modifiedListeners
+	next := make([]listenerEntry[T], 0, len(listeners)-1)
+	next = append(next, listeners[:idx]...)
+	next = append(next, listeners[idx+1:]...)
+	e.evtListeners[evt] = next
 
 	return true
 }
@@ -319,7 +344,7 @@ func (e *emmiter[T]) RemoveListener(evt EventName, listener Listener[T]) bool {
 func (e *emmiter[T]) Clear() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.evtListeners = Events[T]{}
+	e.evtListeners = map[EventName][]listenerEntry[T]{}
 }
 
 func (e *emmiter[T]) SetMaxListeners(n int) {

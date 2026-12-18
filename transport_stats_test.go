@@ -1,14 +1,14 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	fbsdirecttransport "mediasoupgo/internal/FBS/DirectTransport"
-	fbspipetransport "mediasoupgo/internal/FBS/PipeTransport"
-	fbsplaintransport "mediasoupgo/internal/FBS/PlainTransport"
-	fbssctpassociation "mediasoupgo/internal/FBS/SctpAssociation"
-	transport "mediasoupgo/internal/FBS/Transport"
-	fbswebrtctransport "mediasoupgo/internal/FBS/WebRtcTransport"
+	fbsdirecttransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
+	fbspipetransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
+	fbsplaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
+	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
 )
 
 // TestParseBaseTransportStats verifies every field of the FBS Transport.Stats

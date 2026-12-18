@@ -5,7 +5,7 @@ package Producer
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__RtpStream "mediasoupgo/internal/FBS/RtpStream"
+	FBS__RtpStream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
 )
 
 type GetStatsResponseT struct {

@@ -1,17 +1,18 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"strconv"
 	"strings"
 
-	common "mediasoupgo/internal/FBS/Common"
-	fbsdirecttransport "mediasoupgo/internal/FBS/DirectTransport"
-	fbspipetransport "mediasoupgo/internal/FBS/PipeTransport"
-	fbsplaintransport "mediasoupgo/internal/FBS/PlainTransport"
-	fbssctpassociation "mediasoupgo/internal/FBS/SctpAssociation"
-	fbssrtpparameters "mediasoupgo/internal/FBS/SrtpParameters"
-	transport "mediasoupgo/internal/FBS/Transport"
-	fbswebrtctransport "mediasoupgo/internal/FBS/WebRtcTransport"
+	common "github.com/moyozi/mediasoup/internal/FBS/Common"
+	fbsdirecttransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
+	fbspipetransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
+	fbsplaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
+	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
+	fbssctpparameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
+	fbssrtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
 )
 
 // parseBaseTransportDump mirrors parseBaseTransportDump() of the Node.js
@@ -64,17 +65,7 @@ func parseBaseTransportDump(binary *transport.DumpT) BaseTransportDump {
 	dump.MaxSendMessageSize = binary.MaxSendMessageSize
 	dump.MaxReceiveMessageSize = binary.MaxReceiveMessageSize
 
-	if binary.SctpParameters != nil {
-		dump.SCTPParameters = &SctpParameters{
-			Port:                        binary.SctpParameters.Port,
-			MaxSendMessageSize:          binary.SctpParameters.MaxSendMessageSize,
-			MaxReceiveMessageSize:       binary.SctpParameters.MaxReceiveMessageSize,
-			SendBufferSize:              binary.SctpParameters.SendBufferSize,
-			PerStreamSendQueueLimit:     binary.SctpParameters.PerStreamSendQueueLimit,
-			MaxReceiverWindowBufferSize: binary.SctpParameters.MaxReceiverWindowBufferSize,
-			IsDataChannel:               binary.SctpParameters.IsDataChannel,
-		}
-	}
+	dump.SCTPParameters = toSctpParameters(binary.SctpParameters)
 
 	if binary.SctpState != nil {
 		sctpState := SctpState(
@@ -118,6 +109,25 @@ func parseBaseTransportDump(binary *transport.DumpT) BaseTransportDump {
 	}
 
 	return dump
+}
+
+// toSctpParameters converts a FBS SctpParameters into the public type.
+func toSctpParameters(
+	params *fbssctpparameters.SctpParametersT,
+) *SctpParameters {
+	if params == nil {
+		return nil
+	}
+
+	return &SctpParameters{
+		Port:                        params.Port,
+		MaxSendMessageSize:          params.MaxSendMessageSize,
+		MaxReceiveMessageSize:       params.MaxReceiveMessageSize,
+		SendBufferSize:              params.SendBufferSize,
+		PerStreamSendQueueLimit:     params.PerStreamSendQueueLimit,
+		MaxReceiverWindowBufferSize: params.MaxReceiverWindowBufferSize,
+		IsDataChannel:               params.IsDataChannel,
+	}
 }
 
 // parseRecvRtpHeaderExtensions mirrors parseRecvRtpHeaderExtensions() of the

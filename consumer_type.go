@@ -1,8 +1,8 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"bytes"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 type ConsumerOptions struct {

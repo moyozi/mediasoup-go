@@ -1,4 +1,4 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"errors"
@@ -6,20 +6,20 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/google/uuid"
 
-	consumer "mediasoupgo/internal/FBS/Consumer"
-	dataconsumer "mediasoupgo/internal/FBS/DataConsumer"
-	dataproducer "mediasoupgo/internal/FBS/DataProducer"
-	"mediasoupgo/internal/FBS/Request"
-	router "mediasoupgo/internal/FBS/Router"
-	rtpparameters "mediasoupgo/internal/FBS/RtpParameters"
-	sctpstreamparameters "mediasoupgo/internal/FBS/SctpParameters"
-	transport "mediasoupgo/internal/FBS/Transport"
-	"mediasoupgo/internal/events"
-	"mediasoupgo/internal/smap"
+	consumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
+	dataconsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
+	dataproducer "github.com/moyozi/mediasoup/internal/FBS/DataProducer"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	router "github.com/moyozi/mediasoup/internal/FBS/Router"
+	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	sctpstreamparameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ Transport = &transportImpl{}
@@ -40,10 +40,11 @@ type (
 		getDataProducerById      func(dataProducerId string) DataProducer
 		EmitEvent                func(events.EventName, TransportEvents)
 		EmitObserverEvent        func(events.EventName, TransportObserverEvents)
-		producers                *smap.Map[string, Producer]
-		consumers                *smap.Map[string, Consumer]
-		dataProducers            *smap.Map[string, DataProducer]
-		dataConsumers            *smap.Map[string, DataConsumer]
+		mu                       sync.RWMutex
+		producers                map[string]Producer
+		consumers                map[string]Consumer
+		dataProducers            map[string]DataProducer
+		dataConsumers            map[string]DataConsumer
 		cnameForProducers        string
 		nextMidForConsumers      atomic.Uint32
 		sctpStreamIds            *sctpStreamIdAllocator
@@ -75,10 +76,10 @@ func NewTransport(
 		EmitEvent:                emitEvent,
 		EmitObserverEvent:        emitObserverEvent,
 		sctpStreamIds:            &sctpStreamIdAllocator{},
-		producers:                smap.New[string, Producer](),
-		consumers:                smap.New[string, Consumer](),
-		dataProducers:            smap.New[string, DataProducer](),
-		dataConsumers:            smap.New[string, DataConsumer](),
+		producers:                make(map[string]Producer),
+		consumers:                make(map[string]Consumer),
+		dataProducers:            make(map[string]DataProducer),
+		dataConsumers:            make(map[string]DataConsumer),
 		typ:                      typ,
 		enableBwe:                enableBwe,
 	}
@@ -106,11 +107,10 @@ func (t *transportImpl) SetAppData(appData TransportAppData) {
 
 // Close the Transport
 func (t *transportImpl) Close() {
-	if t.closed.Load() {
+	if !t.closed.CompareAndSwap(false, true) {
 		return
 	}
-	t.closed.Store(true)
-	t.channel.RemoveAllListeners(events.EventName(t.transportId))
+
 	_, err := t.channel.Request(
 		Request.MethodROUTER_CLOSE_TRANSPORT,
 		&Request.BodyT{
@@ -118,101 +118,153 @@ func (t *transportImpl) Close() {
 			Value: &router.CloseTransportRequestT{TransportId: t.transportId},
 		}, t.routerId)
 	if err != nil {
+		slog.Warn(
+			"close transport request failed",
+			"transportId", t.transportId,
+			"error", err,
+		)
 	}
 
-	t.producers.Range(func(key string, value Producer) bool {
-		value.TransportClosed()
-
-		t.EmitEvent("@producerclose", TransportEvents{Producerclose: events.NewEvent1(value)})
-		return true
-	})
-	t.consumers.Range(func(key string, value Consumer) bool {
-		value.TransportClosed()
-		return true
-	})
-	t.dataProducers.Range(func(key string, value DataProducer) bool {
-		value.TransportClosed()
-		t.EmitEvent("@dataproducerclose", TransportEvents{Dataproducerclose: events.NewEvent1(value)})
-		return true
-	})
-	t.dataConsumers.Range(func(key string, value DataConsumer) bool {
-		value.TransportClosed()
-		return true
-	})
-
-	t.producers = smap.New[string, Producer]()
-	t.consumers = smap.New[string, Consumer]()
-	t.dataProducers = smap.New[string, DataProducer]()
-	t.dataConsumers = smap.New[string, DataConsumer]()
+	t.closeChildren(true)
 	t.EmitEvent("@close", TransportEvents{Close: struct{}{}})
 	t.EmitObserverEvent("close", TransportObserverEvents{Close: struct{}{}})
 }
 
 // Router was closed
 func (t *transportImpl) RouterClosed() {
-	if t.closed.Load() {
+	if !t.closed.CompareAndSwap(false, true) {
 		return
 	}
-	t.closed.Store(true)
-	t.channel.RemoveAllListeners(events.EventName(t.transportId))
 
-	t.producers.Range(func(key string, value Producer) bool {
-		value.TransportClosed()
-		return true
-	})
-	t.consumers.Range(func(key string, value Consumer) bool {
-		value.TransportClosed()
-		return true
-	})
-	t.dataProducers.Range(func(key string, value DataProducer) bool {
-		value.TransportClosed()
-		return true
-	})
-	t.dataConsumers.Range(func(key string, value DataConsumer) bool {
-		value.TransportClosed()
-		return true
-	})
-
-	t.producers = smap.New[string, Producer]()
-	t.consumers = smap.New[string, Consumer]()
-	t.dataProducers = smap.New[string, DataProducer]()
-	t.dataConsumers = smap.New[string, DataConsumer]()
+	t.closeChildren(false)
 	t.EmitEvent("routerclose", TransportEvents{Close: struct{}{}})
 	t.EmitObserverEvent("close", TransportObserverEvents{Close: struct{}{}})
 }
 
 // Listen server was closed
 func (t *transportImpl) ListenServerClosed() {
-	if t.closed.Load() {
+	if !t.closed.CompareAndSwap(false, true) {
 		return
 	}
-	t.closed.Store(true)
-	t.channel.RemoveAllListeners(events.EventName(t.transportId))
 
-	t.producers.Range(func(key string, value Producer) bool {
-		value.TransportClosed()
-		return true
-	})
-	t.consumers.Range(func(key string, value Consumer) bool {
-		value.TransportClosed()
-		return true
-	})
-	t.dataProducers.Range(func(key string, value DataProducer) bool {
-		value.TransportClosed()
-		return true
-	})
-	t.dataConsumers.Range(func(key string, value DataConsumer) bool {
-		value.TransportClosed()
-		return true
-	})
-
-	t.producers = smap.New[string, Producer]()
-	t.consumers = smap.New[string, Consumer]()
-	t.dataProducers = smap.New[string, DataProducer]()
-	t.dataConsumers = smap.New[string, DataConsumer]()
+	t.closeChildren(false)
 	t.EmitEvent("@listenserverclose", TransportEvents{Close: struct{}{}})
 	t.EmitEvent("listenserverclose", TransportEvents{Close: struct{}{}})
 	t.EmitObserverEvent("close", TransportObserverEvents{Close: struct{}{}})
+}
+
+// closeChildren marks every child closed, optionally notifies the listeners
+// that used to be attached before clearing the child maps.
+func (t *transportImpl) closeChildren(emitCloseEvents bool) {
+	t.channel.RemoveAllListeners(events.EventName(t.transportId))
+
+	t.mu.Lock()
+	producers := make([]Producer, 0, len(t.producers))
+	for _, producer := range t.producers {
+		producers = append(producers, producer)
+	}
+	consumers := make([]Consumer, 0, len(t.consumers))
+	for _, consumer := range t.consumers {
+		consumers = append(consumers, consumer)
+	}
+	dataProducers := make([]DataProducer, 0, len(t.dataProducers))
+	for _, producer := range t.dataProducers {
+		dataProducers = append(dataProducers, producer)
+	}
+	dataConsumers := make([]DataConsumer, 0, len(t.dataConsumers))
+	for _, consumer := range t.dataConsumers {
+		dataConsumers = append(dataConsumers, consumer)
+	}
+	t.producers = make(map[string]Producer)
+	t.consumers = make(map[string]Consumer)
+	t.dataProducers = make(map[string]DataProducer)
+	t.dataConsumers = make(map[string]DataConsumer)
+	t.mu.Unlock()
+
+	for _, value := range producers {
+		value.TransportClosed()
+		if emitCloseEvents {
+			t.EmitEvent("@producerclose", TransportEvents{
+				Producerclose: events.NewEvent1(value),
+			})
+		}
+	}
+	for _, value := range consumers {
+		value.TransportClosed()
+	}
+	for _, value := range dataProducers {
+		value.TransportClosed()
+		if emitCloseEvents {
+			t.EmitEvent("@dataproducerclose", TransportEvents{
+				Dataproducerclose: events.NewEvent1(value),
+			})
+		}
+	}
+	for _, value := range dataConsumers {
+		value.TransportClosed()
+	}
+}
+
+func (t *transportImpl) hasProducer(id string) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	_, ok := t.producers[id]
+	return ok
+}
+
+func (t *transportImpl) addProducer(producer Producer) {
+	t.mu.Lock()
+	t.producers[producer.ID()] = producer
+	t.mu.Unlock()
+}
+
+func (t *transportImpl) removeProducer(id string) {
+	t.mu.Lock()
+	delete(t.producers, id)
+	t.mu.Unlock()
+}
+
+func (t *transportImpl) addConsumer(consumer Consumer) {
+	t.mu.Lock()
+	t.consumers[consumer.ID()] = consumer
+	t.mu.Unlock()
+}
+
+func (t *transportImpl) removeConsumer(id string) {
+	t.mu.Lock()
+	delete(t.consumers, id)
+	t.mu.Unlock()
+}
+
+func (t *transportImpl) hasDataProducer(id string) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	_, ok := t.dataProducers[id]
+	return ok
+}
+
+func (t *transportImpl) addDataProducer(producer DataProducer) {
+	t.mu.Lock()
+	t.dataProducers[producer.ID()] = producer
+	t.mu.Unlock()
+}
+
+func (t *transportImpl) removeDataProducer(id string) {
+	t.mu.Lock()
+	delete(t.dataProducers, id)
+	t.mu.Unlock()
+}
+
+func (t *transportImpl) addDataConsumer(consumer DataConsumer) {
+	t.mu.Lock()
+	t.dataConsumers[consumer.ID()] = consumer
+	t.mu.Unlock()
+}
+
+func (t *transportImpl) removeDataConsumer(id string) {
+	t.mu.Lock()
+	delete(t.dataConsumers, id)
+	t.mu.Unlock()
 }
 
 // Set maximum incoming bitrate for receiving media
@@ -255,7 +307,7 @@ func (t *transportImpl) Produce(options *ProducerOptions) (_ Producer, _ error) 
 		id = *options.ID
 	}
 	if id != "" {
-		if _, ok := t.producers.Get(id); ok {
+		if t.hasProducer(id) {
 			return nil, fmt.Errorf("a Producer with same id \"%s\" already exists", id)
 		}
 	}
@@ -375,9 +427,9 @@ func (t *transportImpl) Produce(options *ProducerOptions) (_ Producer, _ error) 
 		t.channel,
 		ProducerAppData(options.AppData),
 		paused)
-	t.producers.Set(p.ID(), p)
+	t.addProducer(p)
 	p.On("@close", func(arg ProducerEvents) {
-		t.producers.Delete(p.ID())
+		t.removeProducer(p.ID())
 		t.EmitEvent("@producerclose", TransportEvents{Producerclose: events.NewEvent1(p)})
 	})
 	t.EmitEvent("@newproducer", TransportEvents{Newproducer: events.NewEvent1(p)})
@@ -531,9 +583,9 @@ func (t *transportImpl) Consume(options *ConsumerOptions) (Consumer, error) {
 		cscore,
 		clayers,
 	)
-	t.consumers.Set(consumerId, c)
-	c.On("@close", func(arg ConsumerEvents) { t.consumers.Delete(consumerId) })
-	c.On("@producerclose", func(arg ConsumerEvents) { t.consumers.Delete(consumerId) })
+	t.addConsumer(c)
+	c.On("@close", func(arg ConsumerEvents) { t.removeConsumer(consumerId) })
+	c.On("@producerclose", func(arg ConsumerEvents) { t.removeConsumer(consumerId) })
 	t.EmitObserverEvent("newconsumer", TransportObserverEvents{Newconsumer: events.NewEvent1(c)})
 	return c, nil
 }
@@ -546,7 +598,7 @@ func (t *transportImpl) ProduceData(options *DataProducerOptions) (DataProducer,
 	}
 
 	// If an id is given, it must not collide with an existing DataProducer.
-	if id != "" && t.dataProducers.Has(id) {
+	if id != "" && t.hasDataProducer(id) {
 		return nil, fmt.Errorf("a DataProducer with same id \"%s\" already exists", id)
 	}
 
@@ -646,9 +698,9 @@ func (t *transportImpl) ProduceData(options *DataProducerOptions) (DataProducer,
 		resp2.Paused,
 		AppData(options.AppData),
 	)
-	t.dataProducers.Set(id, p)
+	t.addDataProducer(p)
 	p.On("@close", func(arg DataProducerEvents) {
-		t.dataProducers.Delete(id)
+		t.removeDataProducer(id)
 		t.EmitEvent("@dataproducerclose", TransportEvents{Dataproducerclose: events.NewEvent1(p)})
 	})
 	t.EmitEvent("@newdataproducer", TransportEvents{Newdataproducer: events.NewEvent1(p)})
@@ -787,16 +839,16 @@ func (t *transportImpl) ConsumeData(options *DataConsumerOptions) (DataConsumer,
 		resp2.Subchannels,
 		options.AppData,
 	)
-	t.dataConsumers.Set(cid, c)
+	t.addDataConsumer(c)
 	c.On("@close", func(arg DataConsumerEvents) {
-		t.dataConsumers.Delete(cid)
+		t.removeDataConsumer(cid)
 
 		if sctpStreamIdAllocated {
 			t.sctpStreamIds.release(sctpStreamId)
 		}
 	})
 	c.On("@dataproducerclose", func(arg DataConsumerEvents) {
-		t.dataConsumers.Delete(cid)
+		t.removeDataConsumer(cid)
 
 		if sctpStreamIdAllocated {
 			t.sctpStreamIds.release(sctpStreamId)

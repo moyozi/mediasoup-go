@@ -1,13 +1,14 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"strings"
+	"sync"
 
-	dataproducer "mediasoupgo/internal/FBS/DataProducer"
-	"mediasoupgo/internal/FBS/Notification"
-	"mediasoupgo/internal/FBS/Request"
-	transport "mediasoupgo/internal/FBS/Transport"
-	"mediasoupgo/internal/events"
+	dataproducer "github.com/moyozi/mediasoup/internal/FBS/DataProducer"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ DataProducer = &dataProducerImpl{}
@@ -24,8 +25,12 @@ type DataProducerData struct {
 }
 type dataProducerImpl struct {
 	DataProducerInternal
-	data     *DataProducerData
-	channel  *Channel
+	data    *DataProducerData
+	channel *Channel
+
+	// stateMu 保护下面的可变状态（与 Consumer/Producer 同一类问题）：
+	// worker 通知线程改 closed，任意 goroutine 通过 getter 读。
+	stateMu  sync.RWMutex
 	closed   bool
 	paused   bool
 	appData  AppData
@@ -56,6 +61,9 @@ func (d *dataProducerImpl) ID() (_ string) {
 
 // Whether the DataProducer is closed
 func (d *dataProducerImpl) Closed() (_ bool) {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+
 	return d.closed
 }
 
@@ -81,15 +89,24 @@ func (d *dataProducerImpl) Protocol() (_ string) {
 
 // Whether the DataProducer is paused
 func (d *dataProducerImpl) Paused() (_ bool) {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+
 	return d.paused
 }
 
 // App custom data
 func (d *dataProducerImpl) AppData() (_ AppData) {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+
 	return d.appData
 }
 
 func (d *dataProducerImpl) SetAppData(appData AppData) {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+
 	d.appData = appData
 }
 
@@ -99,11 +116,23 @@ func (d *dataProducerImpl) Observer() (_ DataProducerObserver) {
 }
 
 // Close the DataProducer
-func (d *dataProducerImpl) Close() {
+// markClosed 以原子方式把 closed 从 false 置为 true。
+func (d *dataProducerImpl) markClosed() bool {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+
 	if d.closed {
-		return
+		return false
 	}
 	d.closed = true
+
+	return true
+}
+
+func (d *dataProducerImpl) Close() {
+	if !d.markClosed() {
+		return
+	}
 	d.channel.RemoveAllListeners(events.EventName(d.dataProducerId))
 	d.channel.Request(Request.MethodTRANSPORT_CLOSE_DATAPRODUCER, &Request.BodyT{
 		Type:  Request.BodyTransport_CloseDataProducerRequest,
@@ -116,10 +145,9 @@ func (d *dataProducerImpl) Close() {
 
 // Transport was closed
 func (d *dataProducerImpl) TransportClosed() {
-	if d.closed {
+	if !d.markClosed() {
 		return
 	}
-	d.closed = true
 	d.channel.RemoveAllListeners(events.EventName(d.dataProducerId))
 	d.Emit("transportclose", DataProducerEvents{TransportClose: struct{}{}})
 	d.observer.Emit("close", DataProducerObserverEvents{Close: struct{}{}})
@@ -187,11 +215,16 @@ func parseDataProducerStats(data *dataproducer.GetStatsResponseT) DataProducerSt
 
 // Pause the DataProducer
 func (d *dataProducerImpl) Pause() (_ error) {
+	if _, err := d.channel.Request(Request.MethodDATAPRODUCER_PAUSE, nil, d.dataProducerId); err != nil {
+		return err
+	}
 
-	d.channel.Request(Request.MethodDATAPRODUCER_PAUSE, nil, d.dataProducerId)
-	wapPaused := d.paused
+	d.stateMu.Lock()
+	wasPaused := d.paused
 	d.paused = true
-	if !wapPaused {
+	d.stateMu.Unlock()
+
+	if !wasPaused {
 		d.observer.Emit("pause", DataProducerObserverEvents{Pause: struct{}{}})
 	}
 	return nil
@@ -199,10 +232,16 @@ func (d *dataProducerImpl) Pause() (_ error) {
 
 // Resume the DataProducer
 func (d *dataProducerImpl) Resume() (_ error) {
-	d.channel.Request(Request.MethodDATAPRODUCER_RESUME, nil, d.dataProducerId)
-	wapPaused := d.paused
+	if _, err := d.channel.Request(Request.MethodDATAPRODUCER_RESUME, nil, d.dataProducerId); err != nil {
+		return err
+	}
+
+	d.stateMu.Lock()
+	wasPaused := d.paused
 	d.paused = false
-	if wapPaused {
+	d.stateMu.Unlock()
+
+	if wasPaused {
 		d.observer.Emit("resume", DataProducerObserverEvents{Resume: struct{}{}})
 	}
 	return nil

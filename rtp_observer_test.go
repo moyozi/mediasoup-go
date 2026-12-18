@@ -1,12 +1,12 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	fbsactivespeakerobserver "mediasoupgo/internal/FBS/ActiveSpeakerObserver"
-	fbsaudiolevelobserver "mediasoupgo/internal/FBS/AudioLevelObserver"
-	"mediasoupgo/internal/FBS/Notification"
-	"mediasoupgo/internal/events"
+	fbsactivespeakerobserver "github.com/moyozi/mediasoup/internal/FBS/ActiveSpeakerObserver"
+	fbsaudiolevelobserver "github.com/moyozi/mediasoup/internal/FBS/AudioLevelObserver"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 // These tests cover the RtpObserver family (AudioLevelObserver and
@@ -50,10 +50,47 @@ func TestAudioLevelObserverType(t *testing.T) {
 	}
 }
 
-// TestAudioLevelObserverPausedState mirrors the Node.js default: an
-// AudioLevelObserver is created paused, and started by Resume().
+// TestAudioLevelObserverPausedState verifies the paused state transitions of an
+// RtpObserver.
+//
+// 官方 RtpObserver 里 `#paused = false`（构造函数即未暂停），Pause()/Resume()
+// 只改这个本地状态并发 observer 事件。
 func TestAudioLevelObserverPausedState(t *testing.T) {
-	channel := lifecycleChannel()
+	observer := NewAudioLevelObserver(
+		testRtpObserverInternal("alo"),
+		okChannel(t), // 请求会成功：Pause/Resume 现在把 worker 错误返回出去
+		RtpObserverAppData{},
+		func(string) Producer { return nil },
+	)
+
+	if observer.Paused() {
+		t.Error("Paused() = true, want false right after creation (#paused = false upstream)")
+	}
+
+	if err := observer.Pause(); err != nil {
+		t.Fatalf("Pause() error = %v", err)
+	}
+
+	if !observer.Paused() {
+		t.Error("Paused() = false, want true after Pause()")
+	}
+
+	if err := observer.Resume(); err != nil {
+		t.Fatalf("Resume() error = %v", err)
+	}
+
+	if observer.Paused() {
+		t.Error("Paused() = true, want false after Resume()")
+	}
+}
+
+// TestRtpObserverPauseResumePropagatesWorkerError 验证 RtpObserver 的
+// Pause()/Resume() 在 worker 请求失败时把错误返回给调用方。
+//
+// 官方 await channel.request() 会 reject；旧 Go 实现忽略了返回值，
+// 调用方以为已暂停而 worker 侧 observer 仍在跑。
+func TestRtpObserverPauseResumePropagatesWorkerError(t *testing.T) {
+	channel := lifecycleChannel() // writer closed → 请求必然失败
 	observer := NewAudioLevelObserver(
 		testRtpObserverInternal("alo"),
 		channel,
@@ -61,20 +98,17 @@ func TestAudioLevelObserverPausedState(t *testing.T) {
 		func(string) Producer { return nil },
 	)
 
-	// Pause() targets a Router handler; the channel has no worker behind it so
-	// the request fails, which must not prevent the local state transition
-	// (unlike Producer.Pause(), this one records the state unconditionally,
-	// like the Node.js implementation which emits the event after the request).
-	observer.Pause()
+	wasPaused := observer.Paused()
 
-	if !observer.Paused() {
-		t.Error("Paused() = false, want true after Pause()")
+	if err := observer.Pause(); err == nil {
+		t.Error("Pause() error = nil, want the channel error")
+	}
+	if observer.Paused() != wasPaused {
+		t.Error("失败的 Pause() 不该改变 Paused() 状态")
 	}
 
-	observer.Resume()
-
-	if observer.Paused() {
-		t.Error("Paused() = true, want false after Resume()")
+	if err := observer.Resume(); err == nil {
+		t.Error("Resume() error = nil, want the channel error")
 	}
 }
 
@@ -221,7 +255,9 @@ func TestAudioLevelObserverAddRemoveProducer(t *testing.T) {
 // TestAudioLevelObserverAddRemoveProducerEvents verifies that adding / removing
 // an existing Producer emits the matching RtpObserver observer events.
 func TestAudioLevelObserverAddRemoveProducerEvents(t *testing.T) {
-	channel := lifecycleChannel()
+	// 用 okChannel：AddProducer/RemoveProducer 现在把 worker 请求的错误
+	// 返回出去（对齐官方 await），lifecycleChannel() 会失败。
+	channel := okChannel(t)
 	producer := testProducer(channel, "transport-id", "producer-id")
 
 	observer := NewAudioLevelObserver(
@@ -235,8 +271,12 @@ func TestAudioLevelObserverAddRemoveProducerEvents(t *testing.T) {
 	observer.Observer().On("addproducer", func(AudioLevelObserverObserverEvents) { added++ })
 	observer.Observer().On("removeproducer", func(AudioLevelObserverObserverEvents) { removed++ })
 
-	observer.AddProducer(struct{ ProducerID string }{ProducerID: "producer-id"})
-	observer.RemoveProducer(struct{ ProducerID string }{ProducerID: "producer-id"})
+	if err := observer.AddProducer(struct{ ProducerID string }{ProducerID: "producer-id"}); err != nil {
+		t.Fatalf("AddProducer() error = %v", err)
+	}
+	if err := observer.RemoveProducer(struct{ ProducerID string }{ProducerID: "producer-id"}); err != nil {
+		t.Fatalf("RemoveProducer() error = %v", err)
+	}
 
 	if added != 1 {
 		t.Errorf("addproducer emitted %d times, want 1", added)
@@ -244,6 +284,34 @@ func TestAudioLevelObserverAddRemoveProducerEvents(t *testing.T) {
 
 	if removed != 1 {
 		t.Errorf("removeproducer emitted %d times, want 1", removed)
+	}
+}
+
+// TestRtpObserverAddRemoveProducerPropagatesWorkerError 验证
+// AddProducer/RemoveProducer 在 worker 请求失败时把错误返回给调用方。
+func TestRtpObserverAddRemoveProducerPropagatesWorkerError(t *testing.T) {
+	channel := lifecycleChannel() // writer closed → 请求必然失败
+	producer := testProducer(channel, "transport-id", "producer-id")
+
+	observer := NewAudioLevelObserver(
+		testRtpObserverInternal("alo"),
+		channel,
+		RtpObserverAppData{},
+		func(string) Producer { return producer },
+	)
+
+	added := 0
+	observer.Observer().On("addproducer", func(AudioLevelObserverObserverEvents) { added++ })
+
+	if err := observer.AddProducer(struct{ ProducerID string }{ProducerID: "producer-id"}); err == nil {
+		t.Error("AddProducer() error = nil, want the channel error")
+	}
+	if added != 0 {
+		t.Errorf("addproducer emitted %d times, want 0（请求失败不该发事件）", added)
+	}
+
+	if err := observer.RemoveProducer(struct{ ProducerID string }{ProducerID: "producer-id"}); err == nil {
+		t.Error("RemoveProducer() error = nil, want the channel error")
 	}
 }
 

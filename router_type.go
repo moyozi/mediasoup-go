@@ -1,9 +1,9 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"context"
 
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 type RouterOptions struct {
@@ -118,4 +118,7 @@ type Router interface {
 	CreateActiveSpeakerObserver(options *ActiveSpeakerObserverOptions) (ActiveSpeakerObserver, error)
 	CreateAudioLevelObserver(options *AudioLevelObserverOptions) (AudioLevelObserver, error)
 	CanConsume(producerId string, rtpCapabilities *RtpCapabilities) bool
+	// UpdateMediaCodecs 替换本 Router 的 RTP 能力（对齐官方
+	// Router.updateMediaCodecs）。只改 SDK 侧状态，不发 worker 请求。
+	UpdateMediaCodecs(mediaCodecs []*RtpCodecCapability) error
 }

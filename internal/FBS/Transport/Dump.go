@@ -5,9 +5,9 @@ package Transport
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__Common "mediasoupgo/internal/FBS/Common"
-	FBS__SctpAssociation "mediasoupgo/internal/FBS/SctpAssociation"
-	FBS__SctpParameters "mediasoupgo/internal/FBS/SctpParameters"
+	FBS__Common "github.com/moyozi/mediasoup/internal/FBS/Common"
+	FBS__SctpAssociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
+	FBS__SctpParameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
 )
 
 type DumpT struct {

@@ -1,9 +1,9 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	transport "mediasoupgo/internal/FBS/Transport"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
 )
 
 // TestSctpOptionDefaultsAreTheNodeOnes verifies the default values applied

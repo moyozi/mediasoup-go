@@ -5,7 +5,7 @@ package Router
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__PipeTransport "mediasoupgo/internal/FBS/PipeTransport"
+	FBS__PipeTransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
 )
 
 type CreatePipeTransportRequestT struct {

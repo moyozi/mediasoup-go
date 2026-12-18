@@ -13,52 +13,88 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
-	cmap "github.com/orcaman/concurrent-map/v2"
 
-	"mediasoupgo"
-	"mediasoupgo/internal/smap"
+	"github.com/moyozi/mediasoup"
 )
 
 var (
-	roomHub = cmap.New[*Room]()
-	connHub = cmap.New[*ParticipantConnection]()
+	hubMu   sync.RWMutex
+	roomHub = map[string]*Room{}
+	connHub = map[string]*ParticipantConnection{}
 )
+
+func getRoom(id string) (*Room, bool) {
+	hubMu.RLock()
+	defer hubMu.RUnlock()
+	room, ok := roomHub[id]
+	return room, ok
+}
+
+func setRoom(id string, room *Room) {
+	hubMu.Lock()
+	roomHub[id] = room
+	hubMu.Unlock()
+}
+
+func deleteRoom(id string) {
+	hubMu.Lock()
+	delete(roomHub, id)
+	hubMu.Unlock()
+}
+
+func roomHubCount() int {
+	hubMu.RLock()
+	defer hubMu.RUnlock()
+	return len(roomHub)
+}
+
+func setConn(id string, conn *ParticipantConnection) {
+	hubMu.Lock()
+	connHub[id] = conn
+	hubMu.Unlock()
+}
+
+func deleteConn(id string) {
+	hubMu.Lock()
+	delete(connHub, id)
+	hubMu.Unlock()
+}
+
+func connHubCount() int {
+	hubMu.RLock()
+	defer hubMu.RUnlock()
+	return len(connHub)
+}
 
 // Room keeps the producers of its participants so that new participants can
 // consume the tracks of everybody that is already in the room.
 type Room struct {
 	RoomId        string
-	Router        mediasoupgo.Router
-	webrtcserver  mediasoupgo.WebRtcServer
-	clients       *smap.Map[string, []mediasoupgo.Producer]
-	dataProducers *smap.Map[string, []mediasoupgo.DataProducer]
-	audioLevel    mediasoupgo.AudioLevelObserver
-	activeSpeaker mediasoupgo.ActiveSpeakerObserver
+	Router        mediasoup.Router
+	webrtcserver  mediasoup.WebRtcServer
+	audioLevel    mediasoup.AudioLevelObserver
+	activeSpeaker mediasoup.ActiveSpeakerObserver
 
 	mu              sync.RWMutex
+	clients         map[string][]mediasoup.Producer
+	dataProducers   map[string][]mediasoup.DataProducer
 	participants    map[string]*ParticipantConnection
-	producerAdded   []func(p string, pp mediasoupgo.Producer)
-	producerRemoved []func(p string, pp mediasoupgo.Producer)
-	dataAdded       []func(p string, dp mediasoupgo.DataProducer)
-	dataRemoved     []func(p string, dp mediasoupgo.DataProducer)
+	producerAdded   []func(p string, pp mediasoup.Producer)
+	producerRemoved []func(p string, pp mediasoup.Producer)
+	dataAdded       []func(p string, dp mediasoup.DataProducer)
+	dataRemoved     []func(p string, dp mediasoup.DataProducer)
 	closed          bool
 }
 
 // AddProducer stores the producer and notifies every other participant.
-func (r *Room) AddProducer(pid string, p mediasoupgo.Producer) {
-	pp, ok := r.clients.Get(pid)
-	if ok {
-		pp = append(pp, p)
-		r.clients.Set(pid, pp)
-	} else {
-		var list []mediasoupgo.Producer
-		list = append(list, p)
-		r.clients.Set(pid, list)
-	}
+func (r *Room) AddProducer(pid string, p mediasoup.Producer) {
+	r.mu.Lock()
+	r.clients[pid] = append(r.clients[pid], p)
+	r.mu.Unlock()
 
 	// The observers only make sense for audio producers. Without adding the
 	// producer to them the worker never emits volumes / dominantspeaker.
-	if p.Kind() == mediasoupgo.AudioMediaKind {
+	if p.Kind() == mediasoup.AudioMediaKind {
 		ref := struct{ ProducerID string }{ProducerID: p.ID()}
 		if r.audioLevel != nil {
 			if err := r.audioLevel.AddProducer(ref); err != nil {
@@ -84,33 +120,36 @@ func (r *Room) AddProducer(pid string, p mediasoupgo.Producer) {
 // other participants so that they stop rendering the track. The producer itself
 // is closed by the caller.
 func (r *Room) RemoveProducer(pid, producerId string) {
-	pp, ok := r.clients.Get(pid)
+	r.mu.Lock()
+	pp, ok := r.clients[pid]
 	if !ok {
+		r.mu.Unlock()
 		return
 	}
-	rest := make([]mediasoupgo.Producer, 0, len(pp))
-	var removed mediasoupgo.Producer
+	rest := make([]mediasoup.Producer, 0, len(pp))
+	var removed mediasoup.Producer
 	for _, p := range pp {
 		if p.ID() == producerId {
 			removed = p
-
 			continue
 		}
 		rest = append(rest, p)
 	}
 	if removed == nil {
+		r.mu.Unlock()
 		return
 	}
 	if len(rest) == 0 {
-		r.clients.Delete(pid)
+		delete(r.clients, pid)
 	} else {
-		r.clients.Set(pid, rest)
+		r.clients[pid] = rest
 	}
+	r.mu.Unlock()
 
 	r.notifyProducerRemoved(pid, removed)
 }
 
-func (r *Room) notifyProducerRemoved(pid string, p mediasoupgo.Producer) {
+func (r *Room) notifyProducerRemoved(pid string, p mediasoup.Producer) {
 	r.mu.RLock()
 	fns := r.producerRemoved
 	r.mu.RUnlock()
@@ -122,39 +161,35 @@ func (r *Room) notifyProducerRemoved(pid string, p mediasoupgo.Producer) {
 // RemovePaticipant removes the participant and closes all of its producers,
 // which in turn triggers the removal notification for the other participants.
 func (r *Room) RemovePaticipant(pid string) {
-	pp, ok := r.clients.Get(pid)
-	if ok {
-		for _, p := range pp {
-			if p.Closed() {
-				continue
-			}
-			r.notifyProducerRemoved(pid, p)
-			p.Close()
-		}
-	}
-	r.clients.Delete(pid)
-
-	if dps, ok := r.dataProducers.Get(pid); ok {
-		for _, dp := range dps {
-			if dp.Closed() {
-				continue
-			}
-			r.notifyDataProducerRemoved(pid, dp)
-			dp.Close()
-		}
-	}
-	r.dataProducers.Delete(pid)
-
 	r.mu.Lock()
+	producers := append([]mediasoup.Producer(nil), r.clients[pid]...)
+	dataProducers := append([]mediasoup.DataProducer(nil), r.dataProducers[pid]...)
+	delete(r.clients, pid)
+	delete(r.dataProducers, pid)
 	delete(r.participants, pid)
 	r.mu.Unlock()
+
+	for _, p := range producers {
+		if p.Closed() {
+			continue
+		}
+		r.notifyProducerRemoved(pid, p)
+		p.Close()
+	}
+	for _, dp := range dataProducers {
+		if dp.Closed() {
+			continue
+		}
+		r.notifyDataProducerRemoved(pid, dp)
+		dp.Close()
+	}
 }
 
 // AddDataProducer stores a data producer and notifies the room.
-func (r *Room) AddDataProducer(pid string, dp mediasoupgo.DataProducer) {
-	dps, _ := r.dataProducers.Get(pid)
-	dps = append(dps, dp)
-	r.dataProducers.Set(pid, dps)
+func (r *Room) AddDataProducer(pid string, dp mediasoup.DataProducer) {
+	r.mu.Lock()
+	r.dataProducers[pid] = append(r.dataProducers[pid], dp)
+	r.mu.Unlock()
 
 	r.mu.RLock()
 	fns := r.dataAdded
@@ -164,7 +199,7 @@ func (r *Room) AddDataProducer(pid string, dp mediasoupgo.DataProducer) {
 	}
 }
 
-func (r *Room) notifyDataProducerRemoved(pid string, dp mediasoupgo.DataProducer) {
+func (r *Room) notifyDataProducerRemoved(pid string, dp mediasoup.DataProducer) {
 	r.mu.RLock()
 	fns := r.dataRemoved
 	r.mu.RUnlock()
@@ -174,58 +209,48 @@ func (r *Room) notifyDataProducerRemoved(pid string, dp mediasoupgo.DataProducer
 }
 
 // Producer looks up a producer by id across all participants.
-func (r *Room) Producer(producerId string) (mediasoupgo.Producer, bool) {
-	var found mediasoupgo.Producer
-	r.clients.Range(func(_ string, value []mediasoupgo.Producer) bool {
+func (r *Room) Producer(producerId string) (mediasoup.Producer, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, value := range r.clients {
 		for _, v := range value {
 			if v.ID() == producerId {
-				found = v
-
-				return false
+				return v, true
 			}
 		}
+	}
 
-		return true
-	})
-
-	return found, found != nil
+	return nil, false
 }
 
 // DataProducer looks up a data producer by id across all participants.
-func (r *Room) DataProducer(dataProducerId string) (mediasoupgo.DataProducer, bool) {
-	var found mediasoupgo.DataProducer
-	r.dataProducers.Range(func(_ string, value []mediasoupgo.DataProducer) bool {
+func (r *Room) DataProducer(dataProducerId string) (mediasoup.DataProducer, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, value := range r.dataProducers {
 		for _, v := range value {
 			if v.ID() == dataProducerId {
-				found = v
-
-				return false
+				return v, true
 			}
 		}
+	}
 
-		return true
-	})
-
-	return found, found != nil
+	return nil, false
 }
 
 // ParticipantOfProducer returns the participant that owns a given producer.
 func (r *Room) ParticipantOfProducer(producerId string) (string, bool) {
-	var pid string
-	found := false
-	r.clients.Range(func(key string, value []mediasoupgo.Producer) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for pid, value := range r.clients {
 		for _, v := range value {
 			if v.ID() == producerId {
-				pid, found = key, true
-
-				return false
+				return pid, true
 			}
 		}
+	}
 
-		return true
-	})
-
-	return pid, found
+	return "", false
 }
 
 // Participants returns a snapshot of the participants currently in the room.
@@ -243,23 +268,23 @@ func (r *Room) Participants() []*ParticipantConnection {
 type PidProducerId struct {
 	pid        string
 	producerId string
-	kind       mediasoupgo.MediaKind
-	typ        mediasoupgo.ProducerType
+	kind       mediasoup.MediaKind
+	typ        mediasoup.ProducerType
 }
 
 // GetAllProducer returns every producer of every participant, used when a new
 // participant connects and needs to consume the existing tracks.
 func (r *Room) GetAllProducer() []*PidProducerId {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	var list []*PidProducerId
-	r.clients.Range(func(key string, value []mediasoupgo.Producer) bool {
+	for key, value := range r.clients {
 		for _, v := range value {
 			list = append(list, &PidProducerId{
 				pid: key, producerId: v.ID(), kind: v.Kind(), typ: v.Type(),
 			})
 		}
-
-		return true
-	})
+	}
 
 	return list
 }
@@ -270,14 +295,14 @@ type PidDataProducerId struct {
 }
 
 func (r *Room) GetAllDataProducer() []*PidDataProducerId {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	var list []*PidDataProducerId
-	r.dataProducers.Range(func(key string, value []mediasoupgo.DataProducer) bool {
+	for key, value := range r.dataProducers {
 		for _, v := range value {
 			list = append(list, &PidDataProducerId{pid: key, dataProducerId: v.ID()})
 		}
-
-		return true
-	})
+	}
 
 	return list
 }
@@ -298,7 +323,7 @@ func (r *Room) Close() {
 	}
 	r.mu.Unlock()
 
-	roomHub.Remove(r.RoomId)
+	deleteRoom(r.RoomId)
 
 	for _, p := range participants {
 		p.write(&ServerMessageRoomClosed{Action: "RoomClosed", RoomID: RoomId(r.RoomId)})
@@ -330,18 +355,19 @@ type ParticipantConnection struct {
 	ParticipantId      string
 	conn               *websocket.Conn
 	room               *Room
-	produceTransport   mediasoupgo.WebRtcTransport
-	consumeTransport   mediasoupgo.WebRtcTransport
-	clientCapabilities *mediasoupgo.RtpCapabilities
+	produceTransport   mediasoup.WebRtcTransport
+	consumeTransport   mediasoup.WebRtcTransport
+	clientCapabilities *mediasoup.RtpCapabilities
 
-	producers     *smap.Map[string, mediasoupgo.Producer]
-	consumers     *smap.Map[string, mediasoupgo.Consumer]
-	dataProducers *smap.Map[string, mediasoupgo.DataProducer]
-	dataConsumers *smap.Map[string, mediasoupgo.DataConsumer]
+	mu            sync.RWMutex
+	producers     map[string]mediasoup.Producer
+	consumers     map[string]mediasoup.Consumer
+	dataProducers map[string]mediasoup.DataProducer
+	dataConsumers map[string]mediasoup.DataConsumer
 
 	// consumersByProducer maps a producer id to the consumers created for it so
 	// that the notification of a removed producer closes the matching consumers.
-	consumersByProducer *smap.Map[string, []mediasoupgo.Consumer]
+	consumersByProducer map[string][]mediasoup.Consumer
 
 	maxIncomingBitrate *uint64
 	maxOutgoingBitrate *uint64
@@ -378,7 +404,7 @@ func (p *ParticipantConnection) closeConn() {
 
 func (p *ParticipantConnection) Close() {
 	p.room.RemovePaticipant(p.ParticipantId)
-	connHub.Remove(p.ParticipantId)
+	deleteConn(p.ParticipantId)
 	p.closeConsumers()
 	p.closeTransports()
 
@@ -391,15 +417,20 @@ func (p *ParticipantConnection) Close() {
 
 // closeConsumers closes every consumer created by this participant.
 func (p *ParticipantConnection) closeConsumers() {
-	p.consumers.Range(func(_ string, c mediasoupgo.Consumer) bool {
+	p.mu.Lock()
+	consumers := make([]mediasoup.Consumer, 0, len(p.consumers))
+	for _, c := range p.consumers {
+		consumers = append(consumers, c)
+	}
+	p.consumers = make(map[string]mediasoup.Consumer)
+	p.consumersByProducer = make(map[string][]mediasoup.Consumer)
+	p.mu.Unlock()
+
+	for _, c := range consumers {
 		if !c.Closed() {
 			c.Close()
 		}
-
-		return true
-	})
-	p.consumers.Clear()
-	p.consumersByProducer.Clear()
+	}
 }
 
 func (p *ParticipantConnection) closeTransports() {
@@ -414,20 +445,28 @@ func (p *ParticipantConnection) closeTransports() {
 // closeConsumersOfProducer closes the consumers this participant created for a
 // producer that no longer exists and tells the client about it.
 func (p *ParticipantConnection) closeConsumersOfProducer(producerId string) {
-	list, ok := p.consumersByProducer.Get(producerId)
+	p.mu.Lock()
+	list, ok := p.consumersByProducer[producerId]
 	if ok {
 		for _, c := range list {
-			p.consumers.Delete(c.ID())
-			if !c.Closed() {
-				c.Close()
-			}
-			p.write(&ServerMessageConsumerClosed{
-				Action:     "ConsumerClosed",
-				ID:         ConsumerId(c.ID()),
-				ProducerID: ProducerId(producerId),
-			})
+			delete(p.consumers, c.ID())
 		}
-		p.consumersByProducer.Delete(producerId)
+		delete(p.consumersByProducer, producerId)
+	}
+	p.mu.Unlock()
+
+	if !ok {
+		return
+	}
+	for _, c := range list {
+		if !c.Closed() {
+			c.Close()
+		}
+		p.write(&ServerMessageConsumerClosed{
+			Action:     "ConsumerClosed",
+			ID:         ConsumerId(c.ID()),
+			ProducerID: ProducerId(producerId),
+		})
 	}
 }
 
@@ -491,14 +530,16 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 		if p.produceTransport == nil {
 			return errors.New("no producer transport")
 		}
-		producer, err := p.produceTransport.Produce(&mediasoupgo.ProducerOptions{
+		producer, err := p.produceTransport.Produce(&mediasoup.ProducerOptions{
 			Kind:          env.Kind,
 			RTPParameters: env.RtpParameters,
 		})
 		if err != nil {
 			return err
 		}
-		p.producers.Set(producer.ID(), producer)
+		p.mu.Lock()
+		p.producers[producer.ID()] = producer
+		p.mu.Unlock()
 		p.room.AddProducer(p.ParticipantId, producer)
 		slog.Info("producer created", "participantId", p.ParticipantId, "kind", env.Kind, "producerId", producer.ID())
 
@@ -508,7 +549,9 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 			Type:   string(producer.Type()),
 		})
 	case "ProducerPause":
-		producer, ok := p.producers.Get(string(env.ID))
+		p.mu.RLock()
+		producer, ok := p.producers[string(env.ID)]
+		p.mu.RUnlock()
 		if !ok {
 			return errors.New("producer not found")
 		}
@@ -518,7 +561,9 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 
 		return p.write(&ServerMessage{Action: "ProducerPaused"})
 	case "ProducerResume":
-		producer, ok := p.producers.Get(string(env.ID))
+		p.mu.RLock()
+		producer, ok := p.producers[string(env.ID)]
+		p.mu.RUnlock()
 		if !ok {
 			return errors.New("producer not found")
 		}
@@ -528,11 +573,15 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 
 		return p.write(&ServerMessage{Action: "ProducerResumed"})
 	case "ProducerClose":
-		producer, ok := p.producers.Get(string(env.ID))
+		p.mu.Lock()
+		producer, ok := p.producers[string(env.ID)]
+		if ok {
+			delete(p.producers, producer.ID())
+		}
+		p.mu.Unlock()
 		if !ok {
 			return errors.New("producer not found")
 		}
-		p.producers.Delete(producer.ID())
 		p.room.RemoveProducer(p.ParticipantId, producer.ID())
 		producer.Close()
 		slog.Info("producer closed", "participantId", p.ParticipantId, "producerId", producer.ID())
@@ -558,7 +607,7 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 		if !ok {
 			return errors.New("producer not found")
 		}
-		consumer, err := p.consumeTransport.Consume(&mediasoupgo.ConsumerOptions{
+		consumer, err := p.consumeTransport.Consume(&mediasoup.ConsumerOptions{
 			ProducerID:      producer.ID(),
 			RTPCapabilities: *p.clientCapabilities,
 			Paused:          new(true),
@@ -566,9 +615,10 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 		if err != nil {
 			return err
 		}
-		p.consumers.Set(consumer.ID(), consumer)
-		list, _ := p.consumersByProducer.Get(producer.ID())
-		p.consumersByProducer.Set(producer.ID(), append(list, consumer))
+		p.mu.Lock()
+		p.consumers[consumer.ID()] = consumer
+		p.consumersByProducer[producer.ID()] = append(p.consumersByProducer[producer.ID()], consumer)
+		p.mu.Unlock()
 		slog.Info("consumer created", "participantId", p.ParticipantId, "consumerId", consumer.ID(), "producerId", producer.ID())
 
 		return p.write(&ServerMessageConsumed{
@@ -581,7 +631,9 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 			ProducerPaused: consumer.ProducerPaused(),
 		})
 	case "ConsumerResume":
-		consumer, ok := p.consumers.Get(string(env.ID))
+		p.mu.RLock()
+		consumer, ok := p.consumers[string(env.ID)]
+		p.mu.RUnlock()
 		if !ok {
 			return errors.New("consumer not found")
 		}
@@ -591,7 +643,9 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 
 		return p.write(&ServerMessage{Action: "ConsumerResumed"})
 	case "ConsumerPause":
-		consumer, ok := p.consumers.Get(string(env.ID))
+		p.mu.RLock()
+		consumer, ok := p.consumers[string(env.ID)]
+		p.mu.RUnlock()
 		if !ok {
 			return errors.New("consumer not found")
 		}
@@ -614,7 +668,7 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 		if env.SctpStreamParameters == nil {
 			return errors.New("missing sctpStreamParameters")
 		}
-		dp, err := p.produceTransport.ProduceData(&mediasoupgo.DataProducerOptions{
+		dp, err := p.produceTransport.ProduceData(&mediasoup.DataProducerOptions{
 			Label:                &label,
 			Protocol:             &protocol,
 			Paused:               env.Paused,
@@ -623,7 +677,9 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 		if err != nil {
 			return err
 		}
-		p.dataProducers.Set(dp.ID(), dp)
+		p.mu.Lock()
+		p.dataProducers[dp.ID()] = dp
+		p.mu.Unlock()
 		p.room.AddDataProducer(p.ParticipantId, dp)
 		slog.Info("data producer created", "participantId", p.ParticipantId, "dataProducerId", dp.ID())
 
@@ -636,14 +692,16 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 		if !ok {
 			return errors.New("data producer not found")
 		}
-		dc, err := p.consumeTransport.ConsumeData(&mediasoupgo.DataConsumerOptions{
+		dc, err := p.consumeTransport.ConsumeData(&mediasoup.DataConsumerOptions{
 			DataProducerID: dp.ID(),
 			Paused:         new(false),
 		})
 		if err != nil {
 			return err
 		}
-		p.dataConsumers.Set(dc.ID(), dc)
+		p.mu.Lock()
+		p.dataConsumers[dc.ID()] = dc
+		p.mu.Unlock()
 
 		return p.write(&ServerMessageDataConsumed{
 			Action:               "DataConsumed",
@@ -655,7 +713,9 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 			Paused:               dc.Paused(),
 		})
 	case "DataSend":
-		dp, ok := p.dataProducers.Get(string(env.DataProducerID))
+		p.mu.RLock()
+		dp, ok := p.dataProducers[string(env.DataProducerID)]
+		p.mu.RUnlock()
 		if !ok {
 			return errors.New("data producer not found")
 		}
@@ -738,10 +798,10 @@ func (p *ParticipantConnection) dispatch(action string, env *clientEnvelope) err
 	return errors.New("unhandled action " + action)
 }
 
-func newRoom(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer, roomId string) (*Room, error) {
-	router, err := worker.CreateRouter(&mediasoupgo.RouterOption{
+func newRoom(worker mediasoup.Worker, server mediasoup.WebRtcServer, roomId string) (*Room, error) {
+	router, err := worker.CreateRouter(&mediasoup.RouterOption{
 		MediaCodecs: mediaCodecs(),
-		AppData:     mediasoupgo.RouterAppData{},
+		AppData:     mediasoup.RouterAppData{},
 	})
 	if err != nil {
 		return nil, err
@@ -750,8 +810,8 @@ func newRoom(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer, roomId 
 		RoomId:        roomId,
 		Router:        router,
 		webrtcserver:  server,
-		clients:       smap.New[string, []mediasoupgo.Producer](),
-		dataProducers: smap.New[string, []mediasoupgo.DataProducer](),
+		clients:       map[string][]mediasoup.Producer{},
+		dataProducers: map[string][]mediasoup.DataProducer{},
 		participants:  map[string]*ParticipantConnection{},
 	}
 
@@ -759,16 +819,16 @@ func newRoom(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer, roomId 
 	// polling producer stats, its notifications are forwarded to the room.
 	// Threshold is a dBov value, -50 means "anything louder than -50 dB counts
 	// as speech".
-	if observer, err := router.CreateAudioLevelObserver(&mediasoupgo.AudioLevelObserverOptions{
+	if observer, err := router.CreateAudioLevelObserver(&mediasoup.AudioLevelObserverOptions{
 		MaxEntries: 1,
 		Threshold:  -50,
 		Interval:   500,
-		AppData:    mediasoupgo.AudioLevelObserverAppData{},
+		AppData:    mediasoup.AudioLevelObserverAppData{},
 	}); err != nil {
 		slog.Warn("createAudioLevelObserver", "error", err)
 	} else {
 		room.audioLevel = observer
-		observer.On("volumes", func(arg mediasoupgo.AudioLevelObserverEvents) {
+		observer.On("volumes", func(arg mediasoup.AudioLevelObserverEvents) {
 			if arg.Volumes == nil {
 				return
 			}
@@ -792,14 +852,14 @@ func newRoom(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer, roomId 
 
 	// The active speaker observer reports the dominant speaker of the room, it
 	// is forwarded as a notification so clients can highlight who is talking.
-	if observer, err := router.CreateActiveSpeakerObserver(&mediasoupgo.ActiveSpeakerObserverOptions{
+	if observer, err := router.CreateActiveSpeakerObserver(&mediasoup.ActiveSpeakerObserverOptions{
 		Interval: 300,
-		AppData:  mediasoupgo.ActiveSpeakerObserverAppData{},
+		AppData:  mediasoup.ActiveSpeakerObserverAppData{},
 	}); err != nil {
 		slog.Warn("createActiveSpeakerObserver", "error", err)
 	} else {
 		room.activeSpeaker = observer
-		observer.On("dominantspeaker", func(arg mediasoupgo.ActiveSpeakerObserverEvents) {
+		observer.On("dominantspeaker", func(arg mediasoup.ActiveSpeakerObserverEvents) {
 			if arg.Dominantspeaker == nil {
 				return
 			}
@@ -816,21 +876,21 @@ func newRoom(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer, roomId 
 		})
 	}
 
-	roomHub.Set(roomId, room)
+	setRoom(roomId, room)
 	slog.Info("room created", "roomId", roomId)
 
 	return room, nil
 }
 
-func mediaCodecs() []*mediasoupgo.RtpCodecCapability {
-	return []*mediasoupgo.RtpCodecCapability{
+func mediaCodecs() []*mediasoup.RtpCodecCapability {
+	return []*mediasoup.RtpCodecCapability{
 		{
 			PreferredPayloadType: new(byte(111)),
-			Kind:                 mediasoupgo.AudioMediaKind,
+			Kind:                 mediasoup.AudioMediaKind,
 			MimeType:             "audio/opus",
 			ClockRate:            48000,
 			Channels:             new(byte(2)),
-			RTCPFeedback: []*mediasoupgo.RtcpFeedback{
+			RTCPFeedback: []*mediasoup.RtcpFeedback{
 				{Type: "nack"},
 				{Type: "transport-cc"},
 			},
@@ -838,7 +898,7 @@ func mediaCodecs() []*mediasoupgo.RtpCodecCapability {
 		{
 			MimeType:  "video/VP8",
 			ClockRate: 90000,
-			RTCPFeedback: []*mediasoupgo.RtcpFeedback{
+			RTCPFeedback: []*mediasoup.RtcpFeedback{
 				{Type: "nack"},
 				{Type: "nack", Parameter: new("pli")},
 				{Type: "ccm", Parameter: new("fir")},
@@ -852,7 +912,7 @@ func mediaCodecs() []*mediasoupgo.RtpCodecCapability {
 			Parameters: map[string]any{
 				"profile-id": 0,
 			},
-			RTCPFeedback: []*mediasoupgo.RtcpFeedback{
+			RTCPFeedback: []*mediasoup.RtcpFeedback{
 				{Type: "nack"},
 				{Type: "nack", Parameter: new("pli")},
 				{Type: "ccm", Parameter: new("fir")},
@@ -864,7 +924,7 @@ func mediaCodecs() []*mediasoupgo.RtpCodecCapability {
 }
 
 // createTransport builds one WebRTC transport bound to the shared WebRTC server.
-func transportStatsPayload(t mediasoupgo.WebRtcTransport) *ServerMessageTransportStatsPayload {
+func transportStatsPayload(t mediasoup.WebRtcTransport) *ServerMessageTransportStatsPayload {
 	stats, err := t.GetStats()
 	if err != nil || len(stats) == 0 {
 		return nil
@@ -891,20 +951,20 @@ func transportStatsPayload(t mediasoupgo.WebRtcTransport) *ServerMessageTranspor
 	return payload
 }
 
-func createTransport(room *Room, server mediasoupgo.WebRtcServer) (mediasoupgo.WebRtcTransport, error) {
-	return room.Router.CreateWebRtcTransport(&mediasoupgo.WebRtcTransportOptions{
+func createTransport(room *Room, server mediasoup.WebRtcServer) (mediasoup.WebRtcTransport, error) {
+	return room.Router.CreateWebRtcTransport(&mediasoup.WebRtcTransportOptions{
 		EnableUdp: new(true),
 		EnableTcp: new(true),
 		// Data channels are negotiated over SCTP.
 		EnableSctp: new(true),
 		AppData:    map[string]any{},
-		WebRtcTransportListen: &mediasoupgo.WebRtcTransportListen{
+		WebRtcTransportListen: &mediasoup.WebRtcTransportListen{
 			WebRtcServer: server,
 		},
 	})
 }
 
-func transportOptions(t mediasoupgo.WebRtcTransport) TransportOptions {
+func transportOptions(t mediasoup.WebRtcTransport) TransportOptions {
 	return TransportOptions{
 		ID:             TransportId(t.ID()),
 		DtlsParameters: t.DtlsParameters(),
@@ -914,7 +974,7 @@ func transportOptions(t mediasoupgo.WebRtcTransport) TransportOptions {
 	}
 }
 
-func wsHandler(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer) http.HandlerFunc {
+func wsHandler(worker mediasoup.Worker, server mediasoup.WebRtcServer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		roomId := r.URL.Query().Get("roomId")
 		if roomId == "" {
@@ -930,7 +990,7 @@ func wsHandler(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer) http.
 			return
 		}
 
-		room, ok := roomHub.Get(roomId)
+		room, ok := getRoom(roomId)
 		if !ok {
 			room, err = newRoom(worker, server, roomId)
 			if err != nil {
@@ -945,11 +1005,11 @@ func wsHandler(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer) http.
 			ParticipantId:       uuid.NewString(),
 			conn:                c,
 			room:                room,
-			producers:           smap.New[string, mediasoupgo.Producer](),
-			consumers:           smap.New[string, mediasoupgo.Consumer](),
-			dataProducers:       smap.New[string, mediasoupgo.DataProducer](),
-			dataConsumers:       smap.New[string, mediasoupgo.DataConsumer](),
-			consumersByProducer: smap.New[string, []mediasoupgo.Consumer](),
+			producers:           map[string]mediasoup.Producer{},
+			consumers:           map[string]mediasoup.Consumer{},
+			dataProducers:       map[string]mediasoup.DataProducer{},
+			dataConsumers:       map[string]mediasoup.DataConsumer{},
+			consumersByProducer: map[string][]mediasoup.Consumer{},
 		}
 
 		p.produceTransport, err = createTransport(room, server)
@@ -971,7 +1031,7 @@ func wsHandler(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer) http.
 		room.mu.Lock()
 		room.participants[p.ParticipantId] = p
 		room.mu.Unlock()
-		connHub.Set(p.ParticipantId, p)
+		setConn(p.ParticipantId, p)
 
 		// The Init message carries everything the client needs to build its
 		// device and both transports in one round trip.
@@ -985,7 +1045,7 @@ func wsHandler(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer) http.
 		}
 
 		room.mu.Lock()
-		room.producerAdded = append(room.producerAdded, func(pr string, pp mediasoupgo.Producer) {
+		room.producerAdded = append(room.producerAdded, func(pr string, pp mediasoup.Producer) {
 			if pr == p.ParticipantId {
 				return
 			}
@@ -998,7 +1058,7 @@ func wsHandler(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer) http.
 			})
 		})
 
-		room.producerRemoved = append(room.producerRemoved, func(pr string, pp mediasoupgo.Producer) {
+		room.producerRemoved = append(room.producerRemoved, func(pr string, pp mediasoup.Producer) {
 			if pr == p.ParticipantId {
 				return
 			}
@@ -1010,7 +1070,7 @@ func wsHandler(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer) http.
 			})
 		})
 
-		room.dataAdded = append(room.dataAdded, func(pr string, dp mediasoupgo.DataProducer) {
+		room.dataAdded = append(room.dataAdded, func(pr string, dp mediasoup.DataProducer) {
 			if pr == p.ParticipantId {
 				return
 			}
@@ -1025,7 +1085,7 @@ func wsHandler(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer) http.
 			})
 		})
 
-		room.dataRemoved = append(room.dataRemoved, func(pr string, dp mediasoupgo.DataProducer) {
+		room.dataRemoved = append(room.dataRemoved, func(pr string, dp mediasoup.DataProducer) {
 			if pr == p.ParticipantId {
 				return
 			}
@@ -1068,14 +1128,14 @@ func wsHandler(worker mediasoupgo.Worker, server mediasoupgo.WebRtcServer) http.
 	}
 }
 
-func newWorker() mediasoupgo.Worker {
-	return mediasoupgo.NewWorker(&mediasoupgo.WorkerSettings{
-		LogLevel: new(mediasoupgo.Debug),
-		LogTags:  mediasoupgo.DefaultLogTags(),
+func newWorker() mediasoup.Worker {
+	return mediasoup.NewWorker(&mediasoup.WorkerSettings{
+		LogLevel: new(mediasoup.Debug),
+		LogTags:  mediasoup.DefaultLogTags(),
 	})
 }
 
-func newWebRtcServer(worker mediasoupgo.Worker) (mediasoupgo.WebRtcServer, error) {
+func newWebRtcServer(worker mediasoup.Worker) (mediasoup.WebRtcServer, error) {
 	port := uint16(2233)
 	if v := os.Getenv("MEDIASOUP_PORT"); v != "" {
 		var p uint16
@@ -1084,10 +1144,10 @@ func newWebRtcServer(worker mediasoupgo.Worker) (mediasoupgo.WebRtcServer, error
 		}
 	}
 
-	return worker.CreateWebRtcServer(&mediasoupgo.WebRtcServerOption{
-		ListenInfos: []*mediasoupgo.TransportListenInfo{
+	return worker.CreateWebRtcServer(&mediasoup.WebRtcServerOption{
+		ListenInfos: []*mediasoup.TransportListenInfo{
 			{
-				Protocol:         mediasoupgo.UDPTransportProtocol,
+				Protocol:         mediasoup.UDPTransportProtocol,
 				IP:               "127.0.0.1",
 				AnnouncedAddress: new("127.0.0.1"),
 				Port:             &port,
@@ -1116,8 +1176,8 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status": "ok",
-			"rooms":  roomHub.Count(),
-			"conns":  connHub.Count(),
+			"rooms":  roomHubCount(),
+			"conns":  connHubCount(),
 		})
 	})
 

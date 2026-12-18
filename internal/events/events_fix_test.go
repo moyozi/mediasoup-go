@@ -161,7 +161,7 @@ func TestRemoveListenerSkipsNilSlots(t *testing.T) {
 	}
 
 	impl.mu.Lock()
-	impl.evtListeners["evt"] = append([]Listener[int]{nil}, impl.evtListeners["evt"]...)
+	impl.evtListeners["evt"] = append([]listenerEntry[int]{{}}, impl.evtListeners["evt"]...)
 	impl.mu.Unlock()
 
 	if !e.RemoveListener("evt", kept) {

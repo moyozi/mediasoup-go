@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Package mediasoupgo e2e tests drive the real `mediasoup-worker` binary, i.e.
+// Package mediasoup e2e tests drive the real `mediasoup-worker` binary, i.e.
 // the real FlatBuffers channel (pipe based request/response, notifications and
 // logs) instead of an in-memory fake.
 //
@@ -22,7 +22,7 @@
 //
 // Both are therefore wrapped in runWithTimeout() below: the test reports a
 // FAIL instead of hanging, and tells exactly which bug was hit.
-package mediasoupgo
+package mediasoup
 
 import (
 	"context"

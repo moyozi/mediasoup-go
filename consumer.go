@@ -1,15 +1,16 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"bytes"
 	"log/slog"
 	"strings"
+	"sync"
 
-	consumer "mediasoupgo/internal/FBS/Consumer"
-	"mediasoupgo/internal/FBS/Notification"
-	"mediasoupgo/internal/FBS/Request"
-	transport "mediasoupgo/internal/FBS/Transport"
-	"mediasoupgo/internal/events"
+	consumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ Consumer = &consumerImpl{}
@@ -28,8 +29,21 @@ type ConsumerInternal struct {
 
 type consumerImpl struct {
 	ConsumerInternal
-	data            *ConsumerData
-	channel         *Channel
+	data    *ConsumerData
+	channel *Channel
+
+	// stateMu 保护下面这些可变状态。
+	//
+	// 它们被两条路径并发访问：
+	//   - 写：worker 通知线程（CONSUMER_SCORE 改 score、CONSUMER_LAYERS_CHANGE
+	//     改 currentLayers、PRODUCER_PAUSE/RESUME 改 producerPaused、
+	//     PRODUCER_CLOSE 改 closed），以及调用方的 Pause()/Resume()/
+	//     SetPriority() 等；
+	//   - 读：任意 goroutine 调 Score()/CurrentLayers()/Paused()/Closed() 等。
+	//
+	// 官方 JS 是单线程所以不需要锁，Go 里必须加，否则 -race 会报 DATA RACE
+	// （已用 zz 探针复现）。
+	stateMu         sync.RWMutex
 	closed          bool
 	paused          bool
 	producerPaused  bool
@@ -75,6 +89,9 @@ func (c *consumerImpl) ProducerID() string {
 
 // Whether the Consumer is closed
 func (c *consumerImpl) Closed() bool {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
 	return c.closed
 }
 
@@ -95,40 +112,81 @@ func (c *consumerImpl) Type() ConsumerType {
 
 // Whether the Consumer is paused
 func (c *consumerImpl) Paused() bool {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
 	return c.paused
 }
 
 // Whether the associate Producer is paused
 func (c *consumerImpl) ProducerPaused() bool {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
 	return c.producerPaused
 }
 
 // Current priority
 func (c *consumerImpl) Priority() byte {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
 	return c.priority
 }
 
 // Consumer score
 func (c *consumerImpl) Score() ConsumerScore {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
+	if c.score == nil {
+		return ConsumerScore{}
+	}
+
 	return *c.score
 }
 
 // Preferred video layers
 func (c *consumerImpl) PreferredLayers() *ConsumerLayers {
-	return c.preferredLayers
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
+	if c.preferredLayers == nil {
+		return nil
+	}
+	// 返回副本：内部指针会被 SetPreferredLayers() 替换，交出去等于
+	// 让调用方在锁外读被保护的字段。
+	cloned := *c.preferredLayers
+
+	return &cloned
 }
 
 // Current video layers
 func (c *consumerImpl) CurrentLayers() *ConsumerLayers {
-	return c.currentLayers
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
+	if c.currentLayers == nil {
+		return nil
+	}
+	// 返回副本：通知线程（CONSUMER_LAYERS_CHANGE）会整体替换这个指针。
+	cloned := *c.currentLayers
+
+	return &cloned
 }
 
 // App custom data
 func (c *consumerImpl) AppData() AppData {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
 	return AppData(c.appData)
 }
 
 func (c *consumerImpl) SetAppData(appData AppData) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
 	c.appData = ConsumerAppData(appData)
 }
 
@@ -138,11 +196,27 @@ func (c *consumerImpl) Observer() ConsumerObserver {
 }
 
 // Close the Consumer
-func (c *consumerImpl) Close() {
+
+// markClosed 以原子方式把 closed 从 false 置为 true。
+// 返回 true 表示本次调用是"第一次"关闭，调用方应当继续走关闭流程。
+func (c *consumerImpl) markClosed() bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
 	if c.closed {
-		return
+		return false
 	}
 	c.closed = true
+
+	return true
+}
+
+func (c *consumerImpl) Close() {
+	// 用 atomic 的"检查并设置"：通知线程（PRODUCER_CLOSE）可能同时在关它，
+	// 分开的 if + 赋值会让两个 goroutine 都进入后半段，导致 @close 双发。
+	if !c.markClosed() {
+		return
+	}
 	c.channel.RemoveAllListeners(events.EventName(c.consumerId))
 
 	// TRANSPORT_CLOSE_CONSUMER is handled by the Transport, so the request must
@@ -158,10 +232,9 @@ func (c *consumerImpl) Close() {
 
 // Transport was closed
 func (c *consumerImpl) TransportClosed() {
-	if c.closed {
+	if !c.markClosed() {
 		return
 	}
-	c.closed = true
 	c.channel.RemoveAllListeners(events.EventName(c.consumerId))
 
 	c.Emit("transportclose", ConsumerEvents{TransportClose: struct{}{}})
@@ -203,9 +276,15 @@ func (c *consumerImpl) Pause() error {
 	if err != nil {
 		return err
 	}
+	// 读改写要在一把锁里完成，否则与通知线程（PRODUCER_PAUSE）交错
+	// 会读到中间态，observer 事件也可能重复发。
+	c.stateMu.Lock()
 	wasPaused := c.paused
 	c.paused = true
-	if !wasPaused && !c.producerPaused {
+	shouldEmit := !wasPaused && !c.producerPaused
+	c.stateMu.Unlock()
+
+	if shouldEmit {
 		c.observer.Emit("pause", ConsumerObserverEvents{Pause: struct{}{}})
 	}
 	return nil
@@ -217,9 +296,13 @@ func (c *consumerImpl) Resume() error {
 	if err != nil {
 		return err
 	}
+	c.stateMu.Lock()
 	wasPaused := c.paused
 	c.paused = false
-	if wasPaused && !c.producerPaused {
+	shouldEmit := wasPaused && !c.producerPaused
+	c.stateMu.Unlock()
+
+	if shouldEmit {
 		c.observer.Emit("resume", ConsumerObserverEvents{Resume: struct{}{}})
 	}
 	return nil
@@ -259,7 +342,9 @@ func (c *consumerImpl) SetPreferredLayers(layers ConsumerLayers) error {
 		}
 	}
 
+	c.stateMu.Lock()
 	c.preferredLayers = preferredLayers
+	c.stateMu.Unlock()
 	return nil
 }
 
@@ -275,7 +360,9 @@ func (c *consumerImpl) SetPriority(priority byte) error {
 		return err
 	}
 	resp2 := resp.Body.Value.(*consumer.SetPriorityResponseT)
+	c.stateMu.Lock()
 	c.priority = resp2.Priority
+	c.stateMu.Unlock()
 	return nil
 }
 
@@ -319,32 +406,39 @@ func (p *consumerImpl) handleWorkerNotifications() {
 	p.channel.On(events.EventName(p.consumerId), func(arg *Notification.NotificationT) {
 		switch arg.Event {
 		case Notification.EventCONSUMER_PRODUCER_CLOSE:
-			if p.closed {
+			if !p.markClosed() {
 				break
 			}
-			p.closed = true
 			p.channel.RemoveAllListeners(events.EventName(p.consumerId))
 			p.Emit("@producerclose", ConsumerEvents{AtProducerClose: struct{}{}})
 			p.Emit("producerclose", ConsumerEvents{ProducerClose: struct{}{}})
 			p.observer.Emit("close", ConsumerObserverEvents{Close: struct{}{}})
 		case Notification.EventCONSUMER_PRODUCER_PAUSE:
+			p.stateMu.Lock()
 			if p.producerPaused {
+				p.stateMu.Unlock()
 				break
 			}
 			p.producerPaused = true
+			notPaused := !p.paused
+			p.stateMu.Unlock()
 			p.Emit("producerpause", ConsumerEvents{ProducerPause: struct{}{}})
 			// Emit observer event.
-			if !p.paused {
+			if notPaused {
 				p.observer.Emit("pause", ConsumerObserverEvents{Pause: struct{}{}})
 			}
 		case Notification.EventCONSUMER_PRODUCER_RESUME:
 
+			p.stateMu.Lock()
 			if !p.producerPaused {
+				p.stateMu.Unlock()
 				break
 			}
 			p.producerPaused = false
+			notPaused := !p.paused
+			p.stateMu.Unlock()
 			p.Emit("producerresume", ConsumerEvents{ProducerResume: struct{}{}})
-			if !p.paused {
+			if notPaused {
 				p.observer.Emit("resume", ConsumerObserverEvents{Resume: struct{}{}})
 			}
 		case Notification.EventCONSUMER_SCORE:
@@ -354,13 +448,15 @@ func (p *consumerImpl) handleWorkerNotifications() {
 				ProducerScore:  value.Score.ProducerScore,
 				ProducerScores: value.Score.ProducerScores,
 			}
+			p.stateMu.Lock()
 			p.score = s
+			p.stateMu.Unlock()
 			p.Emit("score", ConsumerEvents{Score: events.NewEvent1(*s)})
 			p.observer.Emit("score", ConsumerObserverEvents{Score: events.NewEvent1(*s)})
 		case Notification.EventCONSUMER_LAYERS_CHANGE:
 			value := arg.Body.Value.(*consumer.LayersChangeNotificationT)
 
-			// layers is optional.
+			// layers 是 optional（nil 表示"当前没有层"）。
 			var layer *ConsumerLayers
 			if value.Layers != nil {
 				layer = &ConsumerLayers{
@@ -369,15 +465,21 @@ func (p *consumerImpl) handleWorkerNotifications() {
 				}
 			}
 
+			p.stateMu.Lock()
 			p.currentLayers = layer
+			p.stateMu.Unlock()
 
+			// 与官方一致：即使 layers 为 nil 也要 emit —— 下游靠这个事件
+			// 判断"层数变成 0 / 没有可用的层"，漏发会让调用方状态卡住。
+			var ev ConsumerLayers
 			if layer != nil {
-				p.Emit("layerschange", ConsumerEvents{LayersChange: events.NewEvent1(*layer)})
-				p.observer.Emit(
-					"layerschange",
-					ConsumerObserverEvents{LayersChange: events.NewEvent1(*layer)},
-				)
+				ev = *layer
 			}
+			p.Emit("layerschange", ConsumerEvents{LayersChange: events.NewEvent1(ev)})
+			p.observer.Emit(
+				"layerschange",
+				ConsumerObserverEvents{LayersChange: events.NewEvent1(ev)},
+			)
 
 		case Notification.EventCONSUMER_TRACE:
 			value := arg.Body.Value.(*consumer.TraceNotificationT)
@@ -391,7 +493,7 @@ func (p *consumerImpl) handleWorkerNotifications() {
 			p.observer.Emit("trace", ConsumerObserverEvents{Trace: events.NewEvent1(*trace)})
 
 		case Notification.EventCONSUMER_RTP:
-			if p.closed {
+			if p.Closed() {
 				break
 			}
 			value := arg.Body.Value.(*consumer.RtpNotificationT)

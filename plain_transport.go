@@ -1,14 +1,15 @@
-package mediasoupgo
+package mediasoup
 
 import (
-	"mediasoupgo/internal/FBS/Notification"
-	plaintransport "mediasoupgo/internal/FBS/PlainTransport"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	plaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
 
-	"mediasoupgo/internal/FBS/Request"
-	srtpparameters "mediasoupgo/internal/FBS/SrtpParameters"
-	transport "mediasoupgo/internal/FBS/Transport"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	srtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	"github.com/moyozi/mediasoup/internal/events"
 	"strings"
+	"sync"
 )
 
 var _ PlainTransport = &plainTransportImpl{}
@@ -28,6 +29,16 @@ type plainTransportImpl struct {
 	data     *PlainTransportData
 	observer events.EventEmmiter[PlainTransportObserverEvents]
 	events.EventEmmiter[PlainTransportEvents]
+
+	// tupleMu 保护 data.tuple / data.rtcpTuple。
+	//
+	// 这两个字段会被 worker 通知线程写（PLAINTRANSPORT_TUPLE：Comedia 模式
+	// 下首次收到包时 worker 会回报学习到的对端地址），同时任意 goroutine
+	// 都可能通过 Tuple()/RTCPTuple() 读 —— 无锁访问会被 -race 抓到。
+	tupleMu sync.RWMutex
+	// stateMu 保护 SCTP 状态/协商能力以及 SRTP 参数；这些字段会被通知
+	// 线程或 Connect() 写，同时被 getter 读。
+	stateMu sync.RWMutex
 }
 
 func NewPlainTransport(
@@ -79,11 +90,17 @@ func (p *plainTransportImpl) Observer() (_ PlainTransportObserver) {
 
 // PlainTransport tuple
 func (p *plainTransportImpl) Tuple() (_ TransportTuple) {
+	p.tupleMu.RLock()
+	defer p.tupleMu.RUnlock()
+
 	return p.data.tuple
 }
 
 // PlainTransport RTCP tuple
 func (p *plainTransportImpl) RTCPTuple() (_ *TransportTuple) {
+	p.tupleMu.RLock()
+	defer p.tupleMu.RUnlock()
+
 	return p.data.rtcpTuple
 }
 
@@ -94,11 +111,17 @@ func (p *plainTransportImpl) SCTPParameters() (_ *SctpParameters) {
 
 // SCTP state
 func (p *plainTransportImpl) SCTPState() (_ SctpState) {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
 	return p.data.sctpState
 }
 
 // SCTP negotiated capabilities
 func (p *plainTransportImpl) SCTPNegotiatedCapabilities() *SctpNegotiatedCapabilities {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
 	if p.data.sctpNegotiatedCapabilities == nil {
 		return nil
 	}
@@ -110,22 +133,30 @@ func (p *plainTransportImpl) SCTPNegotiatedCapabilities() *SctpNegotiatedCapabil
 
 // SRTP parameters
 func (p *plainTransportImpl) SRTPParameters() (_ *SrtpParameters) {
-	return p.data.srtpParameters
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
+	if p.data.srtpParameters == nil {
+		return nil
+	}
+
+	cloned := *p.data.srtpParameters
+
+	return &cloned
 }
 
 func (p *plainTransportImpl) Close() {
-	if p.closed.Load() {
-		return
-	}
+	p.stateMu.Lock()
 	p.data.sctpState = ClosedSctpState
+	p.stateMu.Unlock()
 	p.transportImpl.Close()
 }
-func (p *plainTransportImpl) RouterClose() {
-	if p.closed.Load() {
-		return
-	}
+
+func (p *plainTransportImpl) RouterClosed() {
+	p.stateMu.Lock()
 	p.data.sctpState = ClosedSctpState
-	p.transportImpl.Close()
+	p.stateMu.Unlock()
+	p.transportImpl.RouterClosed()
 }
 
 // Dump PlainTransport
@@ -175,31 +206,23 @@ func (w *plainTransportImpl) Connect(params *PlainTransportConnectParams) (_ err
 		return err
 	}
 	resp2 := resp.Body.Value.(*plaintransport.ConnectResponseT)
-	if resp2.Tuple != nil {
-		w.data.tuple = TransportTuple{
-			LocalIP:      resp2.Tuple.LocalAddress,
-			LocalAddress: resp2.Tuple.LocalAddress,
-			LocalPort:    (resp2.Tuple.LocalPort),
-			RemoteIP:     &resp2.Tuple.RemoteIp,
-			RemotePort:   &resp2.Tuple.RemotePort,
-			Protocol:     TransportProtocol(strings.ToLower(resp2.Tuple.Protocol.String())),
+	if resp2.Tuple != nil || resp2.RtcpTuple != nil {
+		w.tupleMu.Lock()
+		if resp2.Tuple != nil {
+			w.data.tuple = *toTransportTuple(resp2.Tuple)
 		}
-	}
-	if resp2.RtcpTuple != nil {
-		w.data.rtcpTuple = &TransportTuple{
-			LocalIP:      resp2.RtcpTuple.LocalAddress,
-			LocalAddress: resp2.RtcpTuple.LocalAddress,
-			LocalPort:    (resp2.RtcpTuple.LocalPort),
-			RemoteIP:     &resp2.RtcpTuple.RemoteIp,
-			RemotePort:   &resp2.RtcpTuple.RemotePort,
-			Protocol:     TransportProtocol(strings.ToLower(resp2.RtcpTuple.Protocol.String())),
+		if resp2.RtcpTuple != nil {
+			w.data.rtcpTuple = toTransportTuple(resp2.RtcpTuple)
 		}
+		w.tupleMu.Unlock()
 	}
 	if resp2.SrtpParameters != nil {
+		w.stateMu.Lock()
 		w.data.srtpParameters = &SrtpParameters{
 			CryptoSuite: SrtpCryptoSuite(resp2.SrtpParameters.CryptoSuite.String()),
 			KeyBase64:   resp2.SrtpParameters.KeyBase64,
 		}
+		w.stateMu.Unlock()
 	}
 	return err
 
@@ -211,36 +234,28 @@ func (w *plainTransportImpl) handleWorkerNotifications() {
 		case Notification.EventPLAINTRANSPORT_TUPLE:
 			value := arg.Body.Value.(*plaintransport.TupleNotificationT)
 
-			tuple := &TransportTuple{
-				LocalIP:      value.Tuple.LocalAddress,
-				LocalAddress: value.Tuple.LocalAddress,
-				LocalPort:    value.Tuple.LocalPort,
-				RemoteIP:     &value.Tuple.RemoteIp,
-				RemotePort:   &value.Tuple.RemotePort,
-				Protocol:     TransportProtocol(strings.ToLower(value.Tuple.Protocol.String())),
-			}
+			tuple := toTransportTuple(value.Tuple)
+			w.tupleMu.Lock()
 			w.data.tuple = *tuple
+			w.tupleMu.Unlock()
 			w.Emit("tuple", PlainTransportEvents{Tuple: events.NewEvent1(*tuple)})
 			w.observer.Emit("tuple", PlainTransportObserverEvents{Tuple: events.NewEvent1(*tuple)})
 
 		case Notification.EventPLAINTRANSPORT_RTCP_TUPLE:
 			value := arg.Body.Value.(*plaintransport.RtcpTupleNotificationT)
 
-			tuple := &TransportTuple{
-				LocalIP:      value.Tuple.LocalAddress,
-				LocalAddress: value.Tuple.LocalAddress,
-				LocalPort:    value.Tuple.LocalPort,
-				RemoteIP:     &value.Tuple.RemoteIp,
-				RemotePort:   &value.Tuple.RemotePort,
-				Protocol:     TransportProtocol(strings.ToLower(value.Tuple.Protocol.String())),
-			}
+			tuple := toTransportTuple(value.Tuple)
+			w.tupleMu.Lock()
 			w.data.rtcpTuple = tuple
+			w.tupleMu.Unlock()
 			w.Emit("rtcptuple", PlainTransportEvents{RTCPTuple: events.NewEvent1(*tuple)})
 			w.observer.Emit("rtcptuple", PlainTransportObserverEvents{RTCPTuple: events.NewEvent1(*tuple)})
 		case Notification.EventTRANSPORT_SCTP_STATE_CHANGE:
 			value := arg.Body.Value.(*transport.SctpStateChangeNotificationT)
 			s := SctpState(strings.ToLower(value.SctpState.String()))
+			w.stateMu.Lock()
 			w.data.sctpState = s
+			w.stateMu.Unlock()
 			w.Emit("sctpstatechange", PlainTransportEvents{SctpStateChange: events.NewEvent1(s)})
 			w.observer.Emit("sctpstatechange", PlainTransportObserverEvents{SctpStateChange: events.NewEvent1(s)})
 		case Notification.EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
@@ -254,7 +269,9 @@ func (w *plainTransportImpl) handleWorkerNotifications() {
 				}
 			}
 
+			w.stateMu.Lock()
 			w.data.sctpNegotiatedCapabilities = &sctpNegotiatedCapabilities
+			w.stateMu.Unlock()
 
 			w.HandleSctpNegotiatedCapabilities(sctpNegotiatedCapabilities)
 		case Notification.EventTRANSPORT_TRACE:

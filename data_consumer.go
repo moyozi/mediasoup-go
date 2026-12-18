@@ -1,13 +1,14 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"strings"
+	"sync"
 
-	dataconsumer "mediasoupgo/internal/FBS/DataConsumer"
-	"mediasoupgo/internal/FBS/Notification"
-	"mediasoupgo/internal/FBS/Request"
-	transport "mediasoupgo/internal/FBS/Transport"
-	"mediasoupgo/internal/events"
+	dataconsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ DataConsumer = &dataConsumerImpl{}
@@ -27,8 +28,13 @@ type DataConsumerInternal struct {
 
 type dataConsumerImpl struct {
 	DataConsumerInternal
-	channel            *Channel
-	data               *DataConsumerData
+	channel *Channel
+	data    *DataConsumerData
+
+	// stateMu 保护下面的可变状态（与 Consumer/Producer 同一类问题）：
+	// worker 通知线程改 paused/dataProducerPaused/closed/subchannels，
+	// 任意 goroutine 通过 getter 读。官方 JS 单线程无需锁，Go 必须加。
+	stateMu            sync.RWMutex
 	closed             bool
 	paused             bool
 	dataProducerPaused bool
@@ -38,6 +44,17 @@ type dataConsumerImpl struct {
 	events.EventEmmiter[DataConsumerEvents]
 }
 
+// NewDataConsumer 创建一个 DataConsumer。
+//
+// 命名对齐官方 DataConsumer 类（NewConsumer / NewProducer / NewDataProducer 同理）。
+func NewDataConsumer(internal DataConsumerInternal, data *DataConsumerData, c *Channel, paused bool, dataProducerPaused bool, subchannels []uint16, appData AppData) DataConsumer {
+	return NewDataComsumer(internal, data, c, paused, dataProducerPaused, subchannels, appData)
+}
+
+// NewDataComsumer 是 NewDataConsumer 的历史拼写错误版本（Comsumer → Consumer）。
+// 保留它只是为了不破坏已发布的调用方，新代码请用 NewDataConsumer。
+//
+// Deprecated: 用 NewDataConsumer。
 func NewDataComsumer(internal DataConsumerInternal, data *DataConsumerData, c *Channel, paused bool, dataProducerPaused bool, subchannels []uint16, appData AppData) DataConsumer {
 	d := &dataConsumerImpl{
 		DataConsumerInternal: internal,
@@ -68,6 +85,9 @@ func (d *dataConsumerImpl) DataProducerID() (_ string) {
 
 // Whether the DataConsumer is closed
 func (d *dataConsumerImpl) Closed() (_ bool) {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+
 	return d.closed
 }
 
@@ -93,25 +113,47 @@ func (d *dataConsumerImpl) Protocol() (_ string) {
 
 // Whether the DataConsumer is paused
 func (d *dataConsumerImpl) Paused() (_ bool) {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+
 	return d.paused
 }
 
 // Whether the associate DataProducer is paused
 func (d *dataConsumerImpl) DataProducerPaused() (_ bool) {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+
 	return d.dataProducerPaused
 }
 
 // Get current subchannels this data consumer is subscribed to
 func (d *dataConsumerImpl) Subchannels() (_ []uint16) {
-	return d.subchannels
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+
+	// 拷贝切片：AddSubchannel/RemoveSubchannel 会整体替换它。
+	if d.subchannels == nil {
+		return nil
+	}
+	out := make([]uint16, len(d.subchannels))
+	copy(out, d.subchannels)
+
+	return out
 }
 
 // App custom data
 func (d *dataConsumerImpl) AppData() (_ AppData) {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+
 	return d.appData
 }
 
 func (d *dataConsumerImpl) SetAppData(appData AppData) {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+
 	d.appData = appData
 }
 
@@ -121,11 +163,23 @@ func (d *dataConsumerImpl) Observer() (_ DataConsumerObserver) {
 }
 
 // Close the DataConsumer
-func (d *dataConsumerImpl) Close() {
+// markClosed 以原子方式把 closed 从 false 置为 true。
+func (d *dataConsumerImpl) markClosed() bool {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+
 	if d.closed {
-		return
+		return false
 	}
 	d.closed = true
+
+	return true
+}
+
+func (d *dataConsumerImpl) Close() {
+	if !d.markClosed() {
+		return
+	}
 	d.channel.RemoveAllListeners(events.EventName(d.dataConsumerId))
 	d.channel.Request(Request.MethodTRANSPORT_CLOSE_DATACONSUMER,
 		&Request.BodyT{
@@ -139,10 +193,9 @@ func (d *dataConsumerImpl) Close() {
 
 // Transport was closed
 func (d *dataConsumerImpl) TransportClosed() {
-	if d.closed {
+	if !d.markClosed() {
 		return
 	}
-	d.closed = true
 	d.channel.RemoveAllListeners(events.EventName(d.dataConsumerId))
 	d.Emit("transportclose", DataConsumerEvents{TransportClose: struct{}{}})
 	d.observer.Emit("close", DataConsumerObserverEvents{Close: struct{}{}})
@@ -220,10 +273,18 @@ func parseDataConsumerStats(data *dataconsumer.GetStatsResponseT) DataConsumerSt
 
 // Pause the DataConsumer
 func (d *dataConsumerImpl) Pause() (_ error) {
-	d.channel.Request(Request.MethodDATACONSUMER_PAUSE, nil, d.dataConsumerId)
+	// 请求失败要返回错误，不能吞掉 —— 否则调用方以为已暂停，
+	// worker 侧仍在发数据（官方是 await，reject 会抛出）。
+	if _, err := d.channel.Request(Request.MethodDATACONSUMER_PAUSE, nil, d.dataConsumerId); err != nil {
+		return err
+	}
+	d.stateMu.Lock()
 	wasPaused := d.paused
 	d.paused = true
-	if !wasPaused && !d.dataProducerPaused {
+	shouldEmit := !wasPaused && !d.dataProducerPaused
+	d.stateMu.Unlock()
+
+	if shouldEmit {
 		d.observer.Emit("pause", DataConsumerObserverEvents{Pause: struct{}{}})
 	}
 	return nil
@@ -231,11 +292,17 @@ func (d *dataConsumerImpl) Pause() (_ error) {
 
 // Resume the DataConsumer
 func (d *dataConsumerImpl) Resume() (_ error) {
-	d.channel.Request(Request.MethodDATACONSUMER_RESUME, nil, d.dataConsumerId)
+	if _, err := d.channel.Request(Request.MethodDATACONSUMER_RESUME, nil, d.dataConsumerId); err != nil {
+		return err
+	}
 
+	d.stateMu.Lock()
 	wasPaused := d.paused
 	d.paused = false
-	if wasPaused && !d.dataProducerPaused {
+	shouldEmit := wasPaused && !d.dataProducerPaused
+	d.stateMu.Unlock()
+
+	if shouldEmit {
 		d.observer.Emit("resume", DataConsumerObserverEvents{Resume: struct{}{}})
 	}
 	return nil
@@ -243,10 +310,12 @@ func (d *dataConsumerImpl) Resume() (_ error) {
 
 // Set buffered amount low threshold
 func (d *dataConsumerImpl) SetBufferedAmountLowThreshold(threshold int) (_ error) {
-	d.channel.Request(Request.MethodDATACONSUMER_SET_BUFFERED_AMOUNT_LOW_THRESHOLD, &Request.BodyT{
+	if _, err := d.channel.Request(Request.MethodDATACONSUMER_SET_BUFFERED_AMOUNT_LOW_THRESHOLD, &Request.BodyT{
 		Type:  Request.BodyDataConsumer_SetBufferedAmountLowThresholdRequest,
 		Value: &dataconsumer.SetBufferedAmountLowThresholdRequestT{Threshold: uint32(threshold)},
-	}, d.dataConsumerId)
+	}, d.dataConsumerId); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -319,7 +388,9 @@ func (d *dataConsumerImpl) SetSubchannels(subchannels []uint16) (_ error) {
 		return err
 	}
 	resp2 := resp.Body.Value.(*dataconsumer.SetSubchannelsResponseT)
+	d.stateMu.Lock()
 	d.subchannels = resp2.Subchannels
+	d.stateMu.Unlock()
 	return nil
 }
 
@@ -335,7 +406,9 @@ func (d *dataConsumerImpl) AddSubchannel(subchannel int) (_ error) {
 		return err
 	}
 	resp2 := resp.Body.Value.(*dataconsumer.AddSubchannelResponseT)
+	d.stateMu.Lock()
 	d.subchannels = resp2.Subchannels
+	d.stateMu.Unlock()
 	return nil
 }
 
@@ -351,7 +424,9 @@ func (d *dataConsumerImpl) RemoveSubchannel(subchannel int) (_ error) {
 		return err
 	}
 	resp2 := resp.Body.Value.(*dataconsumer.RemoveSubchannelResponseT)
+	d.stateMu.Lock()
 	d.subchannels = resp2.Subchannels
+	d.stateMu.Unlock()
 	return nil
 }
 
@@ -364,35 +439,42 @@ func (d *dataConsumerImpl) handleWorkerNotifications() {
 		case Notification.EventDATACONSUMER_SCTP_SENDBUFFER_FULL:
 			d.Emit("sctpsendbufferfull", DataConsumerEvents{SCTPSendBufferFull: struct{}{}})
 		case Notification.EventDATACONSUMER_DATAPRODUCER_PAUSE:
+			d.stateMu.Lock()
 			if d.dataProducerPaused {
+				d.stateMu.Unlock()
 				break
 			}
 			d.dataProducerPaused = true
+			notPaused := !d.paused
+			d.stateMu.Unlock()
 			d.Emit("dataproducerpause", DataConsumerEvents{DataProducerPause: struct{}{}})
-			if !d.paused {
+			if notPaused {
 				d.observer.Emit("pause", DataConsumerObserverEvents{Pause: struct{}{}})
 			}
 		case Notification.EventDATACONSUMER_DATAPRODUCER_RESUME:
 
+			d.stateMu.Lock()
 			if !d.dataProducerPaused {
+				d.stateMu.Unlock()
 				break
 			}
 			d.dataProducerPaused = false
+			notPaused := !d.paused
+			d.stateMu.Unlock()
 			d.Emit("dataproducerresume", DataConsumerEvents{DataProducerResume: struct{}{}})
-			if !d.paused {
+			if notPaused {
 				d.observer.Emit("resume", DataConsumerObserverEvents{Resume: struct{}{}})
 			}
 		case Notification.EventDATACONSUMER_DATAPRODUCER_CLOSE:
-			if d.closed {
+			if !d.markClosed() {
 				break
 			}
-			d.closed = true
 			d.channel.RemoveAllListeners(events.EventName(d.dataConsumerId))
 			d.Emit("@dataproducerclose", DataConsumerEvents{AtDataProducerClose: struct{}{}})
 			d.Emit("dataproducerclose", DataConsumerEvents{DataProducerClose: struct{}{}})
 			d.observer.Emit("close", DataConsumerObserverEvents{Close: struct{}{}})
 		case Notification.EventDATACONSUMER_MESSAGE:
-			if d.closed {
+			if d.Closed() {
 				break
 			}
 			value := arg.Body.Value.(*dataconsumer.MessageNotificationT)

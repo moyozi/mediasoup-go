@@ -6,16 +6,16 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 	"strconv"
 
-	FBS__ActiveSpeakerObserver "mediasoupgo/internal/FBS/ActiveSpeakerObserver"
-	FBS__AudioLevelObserver "mediasoupgo/internal/FBS/AudioLevelObserver"
-	FBS__Consumer "mediasoupgo/internal/FBS/Consumer"
-	FBS__DataConsumer "mediasoupgo/internal/FBS/DataConsumer"
-	FBS__DataProducer "mediasoupgo/internal/FBS/DataProducer"
-	FBS__DirectTransport "mediasoupgo/internal/FBS/DirectTransport"
-	FBS__PlainTransport "mediasoupgo/internal/FBS/PlainTransport"
-	FBS__Producer "mediasoupgo/internal/FBS/Producer"
-	FBS__Transport "mediasoupgo/internal/FBS/Transport"
-	FBS__WebRtcTransport "mediasoupgo/internal/FBS/WebRtcTransport"
+	FBS__ActiveSpeakerObserver "github.com/moyozi/mediasoup/internal/FBS/ActiveSpeakerObserver"
+	FBS__AudioLevelObserver "github.com/moyozi/mediasoup/internal/FBS/AudioLevelObserver"
+	FBS__Consumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
+	FBS__DataConsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
+	FBS__DataProducer "github.com/moyozi/mediasoup/internal/FBS/DataProducer"
+	FBS__DirectTransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
+	FBS__PlainTransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
+	FBS__Producer "github.com/moyozi/mediasoup/internal/FBS/Producer"
+	FBS__Transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	FBS__WebRtcTransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
 )
 
 type Body byte

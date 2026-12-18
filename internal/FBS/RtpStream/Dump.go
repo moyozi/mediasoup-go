@@ -5,7 +5,7 @@ package RtpStream
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__RtxStream "mediasoupgo/internal/FBS/RtxStream"
+	FBS__RtxStream "github.com/moyozi/mediasoup/internal/FBS/RtxStream"
 )
 
 type DumpT struct {

@@ -1,19 +1,20 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 
-	"mediasoupgo/internal/FBS/Notification"
-	pipetransport "mediasoupgo/internal/FBS/PipeTransport"
-	"mediasoupgo/internal/FBS/Request"
-	rtpparameters "mediasoupgo/internal/FBS/RtpParameters"
-	srtpparameters "mediasoupgo/internal/FBS/SrtpParameters"
-	transport "mediasoupgo/internal/FBS/Transport"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	pipetransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	srtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ PipeTransport = &pipeTransportImpl{}
@@ -32,6 +33,15 @@ type pipeTransportImpl struct {
 	data     *PipeTransportData
 	observer events.EventEmmiter[PipeTransportObserverEvents]
 	events.EventEmmiter[PipeTransportEvents]
+
+	// tupleMu 保护 data.tuple。
+	//
+	// Connect() 会在调用方 goroutine 里写它（PIPETRANSPORT_CONNECT 的应答
+	// 带回 tuple），同时其它 goroutine 通过 Tuple() 读 —— 无锁访问会被
+	// -race 抓到（与 PlainTransport 的 tuple 同一类问题）。
+	tupleMu sync.RWMutex
+	// stateMu 保护 SCTP 状态/协商能力以及 SRTP 参数。
+	stateMu sync.RWMutex
 }
 
 func NewPipeTransport(
@@ -73,6 +83,9 @@ func NewPipeTransport(
 
 // PipeTransport tuple
 func (p *pipeTransportImpl) Tuple() (_ TransportTuple) {
+	p.tupleMu.RLock()
+	defer p.tupleMu.RUnlock()
+
 	return p.data.tuple
 }
 
@@ -83,11 +96,19 @@ func (p *pipeTransportImpl) SCTPParameters() (_ *SctpParameters) {
 
 // SCTP state
 func (p *pipeTransportImpl) SCTPState() (_ *SctpState) {
-	return &p.data.sctpState
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
+	state := p.data.sctpState
+
+	return &state
 }
 
 // SCTP negotiated capabilities
 func (p *pipeTransportImpl) SCTPNegotiatedCapabilities() *SctpNegotiatedCapabilities {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
 	if p.data.sctpNegotiatedCapabilities == nil {
 		return nil
 	}
@@ -99,7 +120,16 @@ func (p *pipeTransportImpl) SCTPNegotiatedCapabilities() *SctpNegotiatedCapabili
 
 // SRTP parameters
 func (p *pipeTransportImpl) SRTPParameters() (_ *SrtpParameters) {
-	return p.data.srtpParameters
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+
+	if p.data.srtpParameters == nil {
+		return nil
+	}
+
+	cloned := *p.data.srtpParameters
+
+	return &cloned
 }
 
 func (p *pipeTransportImpl) Type() (_ string) {
@@ -112,18 +142,16 @@ func (p *pipeTransportImpl) Observer() (_ PipeTransportObserver) {
 	return p.observer
 }
 func (p *pipeTransportImpl) Close() {
-	if p.closed.Load() {
-		return
-	}
+	p.stateMu.Lock()
 	p.data.sctpState = ClosedSctpState
+	p.stateMu.Unlock()
 	p.transportImpl.Close()
 }
 
 func (p *pipeTransportImpl) RouterClosed() {
-	if p.closed.Load() {
-		return
-	}
+	p.stateMu.Lock()
 	p.data.sctpState = ClosedSctpState
+	p.stateMu.Unlock()
 	p.transportImpl.RouterClosed()
 }
 
@@ -172,14 +200,9 @@ func (w *pipeTransportImpl) Connect(params PipeTransportConnectParams) (_ error)
 	}
 	resp2 := resp.Body.Value.(*pipetransport.ConnectResponseT)
 	if resp2.Tuple != nil {
-		w.data.tuple = TransportTuple{
-			LocalIP:      resp2.Tuple.LocalAddress,
-			LocalAddress: resp2.Tuple.LocalAddress,
-			LocalPort:    resp2.Tuple.LocalPort,
-			RemoteIP:     &resp2.Tuple.RemoteIp,
-			RemotePort:   &resp2.Tuple.RemotePort,
-			Protocol:     TransportProtocol(strings.ToLower(resp2.Tuple.Protocol.String())),
-		}
+		w.tupleMu.Lock()
+		w.data.tuple = *toTransportTuple(resp2.Tuple)
+		w.tupleMu.Unlock()
 	}
 	return nil
 }
@@ -247,9 +270,9 @@ func (p *pipeTransportImpl) Consume(options *ConsumerOptions) (Consumer, error) 
 		nil,
 		nil,
 	)
-	p.consumers.Set(consumerId, c)
-	c.On("@close", func(arg ConsumerEvents) { p.consumers.Delete(consumerId) })
-	c.On("@producerclose", func(arg ConsumerEvents) { p.consumers.Delete(consumerId) })
+	p.addConsumer(c)
+	c.On("@close", func(arg ConsumerEvents) { p.removeConsumer(consumerId) })
+	c.On("@producerclose", func(arg ConsumerEvents) { p.removeConsumer(consumerId) })
 
 	// Emit observer event.
 	p.EmitObserverEvent("newconsumer", TransportObserverEvents{Newconsumer: events.NewEvent1(c)})
@@ -266,7 +289,9 @@ func (p *pipeTransportImpl) handleWorkerNotifications() {
 
 			value := arg.Body.Value.(*transport.SctpStateChangeNotificationT)
 			s := SctpState(strings.ToLower(value.SctpState.String()))
+			p.stateMu.Lock()
 			p.data.sctpState = s
+			p.stateMu.Unlock()
 			p.Emit("sctpstatechange", PipeTransportEvents{SctpStateChange: events.NewEvent1(s)})
 			p.observer.Emit("sctpstatechange", PipeTransportObserverEvents{SctpStateChange: events.NewEvent1(s)})
 		case Notification.EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
@@ -281,7 +306,9 @@ func (p *pipeTransportImpl) handleWorkerNotifications() {
 				}
 			}
 
+			p.stateMu.Lock()
 			p.data.sctpNegotiatedCapabilities = &sctpNegotiatedCapabilities
+			p.stateMu.Unlock()
 
 			p.HandleSctpNegotiatedCapabilities(sctpNegotiatedCapabilities)
 		case Notification.EventTRANSPORT_TRACE:

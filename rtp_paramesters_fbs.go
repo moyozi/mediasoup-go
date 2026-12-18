@@ -1,11 +1,11 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"math"
 	"strings"
 
-	fbsRtpParameters "mediasoupgo/internal/FBS/RtpParameters"
-	FbsWebRtcTransport "mediasoupgo/internal/FBS/WebRtcTransport"
+	fbsRtpParameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	FbsWebRtcTransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
 )
 
 func ToFbsRtpParameters(a *RtpParameters) *fbsRtpParameters.RtpParametersT {

@@ -5,7 +5,7 @@ package Router
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__WebRtcTransport "mediasoupgo/internal/FBS/WebRtcTransport"
+	FBS__WebRtcTransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
 )
 
 type CreateWebRtcTransportRequestT struct {

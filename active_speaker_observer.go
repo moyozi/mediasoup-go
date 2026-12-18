@@ -1,9 +1,9 @@
-package mediasoupgo
+package mediasoup
 
 import (
-	fbsactivespeakerobserver "mediasoupgo/internal/FBS/ActiveSpeakerObserver"
-	"mediasoupgo/internal/FBS/Notification"
-	"mediasoupgo/internal/events"
+	fbsactivespeakerobserver "github.com/moyozi/mediasoup/internal/FBS/ActiveSpeakerObserver"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ ActiveSpeakerObserver = &activeSpeakerObserverImpl{}

@@ -1,12 +1,12 @@
-package mediasoupgo
+package mediasoup
 
 import (
+	directtransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	"github.com/moyozi/mediasoup/internal/events"
 	"log/slog"
-	directtransport "mediasoupgo/internal/FBS/DirectTransport"
-	"mediasoupgo/internal/FBS/Notification"
-	"mediasoupgo/internal/FBS/Request"
-	transport "mediasoupgo/internal/FBS/Transport"
-	"mediasoupgo/internal/events"
 	"strings"
 )
 
@@ -63,16 +63,10 @@ func (d *directTransportImpl) Type() (_ string) {
 }
 
 func (d *directTransportImpl) Close() {
-	if d.closed.Load() {
-		return
-	}
 	d.transportImpl.Close()
 }
 
 func (d *directTransportImpl) RouterClosed() {
-	if d.closed.Load() {
-		return
-	}
 	d.transportImpl.RouterClosed()
 }
 

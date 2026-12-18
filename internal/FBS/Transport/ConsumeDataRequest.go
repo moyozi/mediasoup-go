@@ -5,8 +5,8 @@ package Transport
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__DataConsumer "mediasoupgo/internal/FBS/DataConsumer"
-	FBS__SctpParameters "mediasoupgo/internal/FBS/SctpParameters"
+	FBS__DataConsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
+	FBS__SctpParameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
 )
 
 type ConsumeDataRequestT struct {

@@ -1,6 +1,6 @@
 //go:build e2e
 
-package mediasoupgo
+package mediasoup
 
 import (
 	"encoding/binary"

@@ -5,8 +5,8 @@ package PipeTransport
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__SrtpParameters "mediasoupgo/internal/FBS/SrtpParameters"
-	FBS__Transport "mediasoupgo/internal/FBS/Transport"
+	FBS__SrtpParameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
+	FBS__Transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
 )
 
 type DumpResponseT struct {

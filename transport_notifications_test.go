@@ -1,12 +1,12 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	"mediasoupgo/internal/FBS/Notification"
-	fbssctpassociation "mediasoupgo/internal/FBS/SctpAssociation"
-	transport "mediasoupgo/internal/FBS/Transport"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 // newTestChannel builds a Channel without sockets, just enough to dispatch

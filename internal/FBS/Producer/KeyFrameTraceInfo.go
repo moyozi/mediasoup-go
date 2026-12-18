@@ -5,7 +5,7 @@ package Producer
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__RtpPacket "mediasoupgo/internal/FBS/RtpPacket"
+	FBS__RtpPacket "github.com/moyozi/mediasoup/internal/FBS/RtpPacket"
 )
 
 type KeyFrameTraceInfoT struct {

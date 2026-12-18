@@ -1,9 +1,9 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	fbsrtpparameters "mediasoupgo/internal/FBS/RtpParameters"
+	fbsrtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
 )
 
 // TestToFBSHeaderExtensionUri verifies every RtpHeaderExtensionUri maps to its

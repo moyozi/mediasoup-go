@@ -80,24 +80,24 @@ calls and notifications are exchanged with the worker over its native FlatBuffer
 ```go
 package main
 
-import "mediasoupgo"
+import "github.com/moyozi/mediasoup"
 
 func main() {
-	w := mediasoupgo.NewWorker(&mediasoupgo.WorkerSettings{
-		LogLevel: new(mediasoupgo.Error),
+	w := mediasoup.NewWorker(&mediasoup.WorkerSettings{
+		LogLevel: new(mediasoup.Error),
 	})
 	defer w.Close()
 
-	router, err := w.CreateRouter(&mediasoupgo.RouterOption{
-		MediaCodecs: []*mediasoupgo.RtpCodecCapability{
+	router, err := w.CreateRouter(&mediasoup.RouterOption{
+		MediaCodecs: []*mediasoup.RtpCodecCapability{
 			{
-				Kind:      mediasoupgo.AudioMediaKind,
+				Kind:      mediasoup.AudioMediaKind,
 				MimeType:  "audio/opus",
 				ClockRate: 48000,
 				Channels:  new(byte(2)),
 			},
 			{
-				Kind:      mediasoupgo.VideoMediaKind,
+				Kind:      mediasoup.VideoMediaKind,
 				MimeType:  "video/VP8",
 				ClockRate: 90000,
 			},

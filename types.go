@@ -1,4 +1,4 @@
-package mediasoupgo
+package mediasoup
 
 type (
 	AppData map[string]any

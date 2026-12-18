@@ -1,7 +1,7 @@
-package mediasoupgo
+package mediasoup
 
 import (
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 type DirectTransportOptions struct {

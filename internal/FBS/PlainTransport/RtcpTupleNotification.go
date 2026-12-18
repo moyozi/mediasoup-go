@@ -5,7 +5,7 @@ package PlainTransport
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__Transport "mediasoupgo/internal/FBS/Transport"
+	FBS__Transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
 )
 
 type RtcpTupleNotificationT struct {

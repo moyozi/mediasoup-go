@@ -8,7 +8,7 @@
 // They reuse the helpers defined in e2e_test.go and e2e_more_test.go
 // (e2eWorker, e2eRouter, e2eWebRtcTransport, e2eWebRtcTransportWithSctp,
 // runWithTimeout).
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"

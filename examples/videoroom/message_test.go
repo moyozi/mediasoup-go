@@ -11,7 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"mediasoupgo"
+	"github.com/moyozi/mediasoup"
 )
 
 // The videoroom tests drive the real worker over the real channel, they are
@@ -159,8 +159,8 @@ func requireWorker(t *testing.T) {
 
 // testEnv spins the same worker + WebRTC server the example uses.
 type testEnv struct {
-	worker mediasoupgo.Worker
-	server mediasoupgo.WebRtcServer
+	worker mediasoup.Worker
+	server mediasoup.WebRtcServer
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -339,7 +339,7 @@ func TestVideoroomTwoParticipants(t *testing.T) {
 	room.Close()
 	a.expect("RoomClosed", 15*time.Second)
 	b.expect("RoomClosed", 15*time.Second)
-	if _, ok := roomHub.Get("test-room-2"); ok {
+	if _, ok := getRoom("test-room-2"); ok {
 		t.Fatal("room was not removed from the hub")
 	}
 }

@@ -1,11 +1,11 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"errors"
-	"mediasoupgo/internal/FBS/Request"
-	router "mediasoupgo/internal/FBS/Router"
-	rtpobserver "mediasoupgo/internal/FBS/RtpObserver"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	router "github.com/moyozi/mediasoup/internal/FBS/Router"
+	rtpobserver "github.com/moyozi/mediasoup/internal/FBS/RtpObserver"
+	"github.com/moyozi/mediasoup/internal/events"
 	"sync/atomic"
 )
 
@@ -63,10 +63,9 @@ func (r *rtpObserverImpl) SetAppData(appData AppData) {
 }
 
 func (r *rtpObserverImpl) Close() {
-	if r.closed.Load() {
+	if !r.closed.CompareAndSwap(false, true) {
 		return
 	}
-	r.closed.Store(true)
 	r.channel.RemoveAllListeners(events.EventName(r.rtpObserverId))
 	r.channel.Request(Request.MethodROUTER_CLOSE_RTPOBSERVER, &Request.BodyT{
 		Type:  Request.BodyRouter_CloseRtpObserverRequest,
@@ -77,32 +76,33 @@ func (r *rtpObserverImpl) Close() {
 }
 
 func (r *rtpObserverImpl) RouterClosed() {
-	if r.closed.Load() {
+	if !r.closed.CompareAndSwap(false, true) {
 		return
 	}
-	r.closed.Store(true)
 	r.channel.RemoveAllListeners(events.EventName(r.rtpObserverId))
 	r.emitEvent("routerclose", RtpObserverEvents{Routerclose: struct{}{}})
 	r.emitObserverEvent("routerclose", RtpObserverObserverEvents{Close: struct{}{}})
 }
 
 func (r *rtpObserverImpl) Pause() (_ error) {
-	wasPaused := r.paused.Load()
+	// 请求失败必须返回错误，不能吞掉 —— 否则调用方以为已经暂停，
+	// worker 侧其实还在跑（官方是 await，reject 会抛出来）。
+	if _, err := r.channel.Request(Request.MethodRTPOBSERVER_PAUSE, nil, r.rtpObserverId); err != nil {
+		return err
+	}
 
-	r.channel.Request(Request.MethodRTPOBSERVER_PAUSE, nil, r.rtpObserverId)
-	r.paused.Store(true)
-	if !wasPaused {
+	if !r.paused.Swap(true) {
 		r.emitObserverEvent("pause", RtpObserverObserverEvents{Pause: struct{}{}})
 	}
 	return nil
 }
 
 func (r *rtpObserverImpl) Resume() (_ error) {
-	wapPaused := r.paused.Load()
+	if _, err := r.channel.Request(Request.MethodRTPOBSERVER_RESUME, nil, r.rtpObserverId); err != nil {
+		return err
+	}
 
-	r.channel.Request(Request.MethodRTPOBSERVER_RESUME, nil, r.rtpObserverId)
-	r.paused.Store(false)
-	if wapPaused {
+	if r.paused.Swap(false) {
 		r.emitObserverEvent("resume", RtpObserverObserverEvents{Resume: struct{}{}})
 	}
 	return nil
@@ -113,10 +113,12 @@ func (r *rtpObserverImpl) AddProducer(params struct{ ProducerID string }) (_ err
 	if producer == nil {
 		return errors.New(" producer not found")
 	}
-	r.channel.Request(Request.MethodRTPOBSERVER_ADD_PRODUCER, &Request.BodyT{
+	if _, err := r.channel.Request(Request.MethodRTPOBSERVER_ADD_PRODUCER, &Request.BodyT{
 		Type:  Request.BodyRtpObserver_AddProducerRequest,
 		Value: &rtpobserver.AddProducerRequestT{ProducerId: params.ProducerID},
-	}, r.rtpObserverId)
+	}, r.rtpObserverId); err != nil {
+		return err
+	}
 	r.emitObserverEvent("addproducer", RtpObserverObserverEvents{Addproducer: events.NewEvent1(producer)})
 	return nil
 }
@@ -126,10 +128,12 @@ func (r *rtpObserverImpl) RemoveProducer(params struct{ ProducerID string }) (_ 
 	if producer == nil {
 		return errors.New("producer not found")
 	}
-	r.channel.Request(Request.MethodRTPOBSERVER_REMOVE_PRODUCER, &Request.BodyT{
+	if _, err := r.channel.Request(Request.MethodRTPOBSERVER_REMOVE_PRODUCER, &Request.BodyT{
 		Type:  Request.BodyRtpObserver_RemoveProducerRequest,
 		Value: &rtpobserver.RemoveProducerRequestT{ProducerId: params.ProducerID},
-	}, r.rtpObserverId)
+	}, r.rtpObserverId); err != nil {
+		return err
+	}
 	r.emitObserverEvent("removeproducer", RtpObserverObserverEvents{Removeproducer: events.NewEvent1(producer)})
 	return nil
 }

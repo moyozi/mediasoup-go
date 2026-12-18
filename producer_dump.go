@@ -1,10 +1,10 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"strings"
 
-	fbsproducer "mediasoupgo/internal/FBS/Producer"
-	rtpparameters "mediasoupgo/internal/FBS/RtpParameters"
+	fbsproducer "github.com/moyozi/mediasoup/internal/FBS/Producer"
+	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
 )
 
 // parseProducerDump mirrors parseProducerDump() of the Node.js Producer module.

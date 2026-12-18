@@ -5,7 +5,7 @@ package Router
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__DirectTransport "mediasoupgo/internal/FBS/DirectTransport"
+	FBS__DirectTransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
 )
 
 type CreateDirectTransportRequestT struct {

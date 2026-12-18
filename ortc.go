@@ -1,4 +1,4 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"errors"
@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	fbsRtpParameters "mediasoupgo/internal/FBS/RtpParameters"
-	"mediasoupgo/internal/h264"
+	fbsRtpParameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	"github.com/moyozi/mediasoup/internal/h264"
 )
 
 type RtpCodecsEncodingsMapping struct {
@@ -378,6 +378,23 @@ func GetConsumableRtpParameters(
 			(*capExt.Direction != "" && *capExt.Direction != "sendrecv" && *capExt.Direction != "sendonly") {
 			continue
 		}
+
+		// 'abs-capture-time' 扩展是从 Producer 的包里**原样透传**给 Consumer 的，
+		// 所以除非这个 Producer 自己也协商了该扩展，否则不能对外声明。
+		// 否则一个由 pipe Consumer 建出来的 Producer 会声明它，而 worker
+		// 会永远等一个不会到来的扩展。
+		if capExt.URI == AbsCaptureTimeRtpHeaderExtensionUri && !hasHeaderExtension(params, capExt.URI) {
+			continue
+		}
+
+		// Dependency Descriptor 同理：Consumer 用的是从本 Producer 包里
+		// 重写出来的那一份，没协商就不能声明 —— 否则 Consumer 会按
+		// Dependency Descriptor 的 16 位 wrap frame id，而它实际拿到的是
+		// VP9 picture id（15 位）。
+		if capExt.URI == DependencyDescriptorRtpHeaderExtensionUri && !hasHeaderExtension(params, capExt.URI) {
+			continue
+		}
+
 		consumableExt := RtpHeaderExtensionParameters{
 			URI:        capExt.URI,
 			ID:         capExt.PreferredID,
@@ -393,8 +410,10 @@ func GetConsumableRtpParameters(
 	consumableEncodings := CloneSlice(params.Encodings)
 	for i, encoding := range consumableEncodings {
 		encoding.SSRC = &rtpMapping.Encodings[i].MappedSsrc
+		// 清掉对 Consumer 无意义的字段（官方同样删除这三项）。
 		encoding.RID = nil
 		encoding.RTX = nil
+		encoding.CodecPayloadType = nil
 		consumableParams.Encodings = append(consumableParams.Encodings, encoding)
 	}
 
@@ -404,7 +423,21 @@ func GetConsumableRtpParameters(
 	reducedSize := true
 	consumableParams.RTCP.ReducedSize = new(reducedSize)
 
+	// msid 要跟着传给 Consumer，否则 plays inline 的流在远端会丢 msid。
+	consumableParams.MSID = params.MSID
+
 	return consumableParams
+}
+
+// hasHeaderExtension 判断 params 是否已经协商了某个 URI 的头部扩展。
+func hasHeaderExtension(params RtpParameters, uri RtpHeaderExtensionUri) bool {
+	for _, ext := range params.HeaderExtensions {
+		if ext != nil && ext.URI == uri {
+			return true
+		}
+	}
+
+	return false
 }
 
 // CanConsume checks if RTP capabilities can consume a Producer
@@ -599,6 +632,9 @@ func GetPipeConsumerRtpParameters(
 		HeaderExtensions: []*RtpHeaderExtensionParameters{},
 		Encodings:        []*RtpEncodingParameters{},
 		RTCP:             consumableRtpParameters.RTCP,
+		// msid 必须跟着传给 pipe consumer，与官方保持一致 ——
+		// 它是 SDP 的 a=msid 语义，丢了会让对端把流当成"没有 track 归属"。
+		MSID: consumableRtpParameters.MSID,
 	}
 
 	consumableCodecs := CloneSlice(consumableRtpParameters.Codecs)

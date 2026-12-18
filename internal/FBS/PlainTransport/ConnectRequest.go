@@ -5,7 +5,7 @@ package PlainTransport
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__SrtpParameters "mediasoupgo/internal/FBS/SrtpParameters"
+	FBS__SrtpParameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
 )
 
 type ConnectRequestT struct {

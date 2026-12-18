@@ -1,4 +1,4 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"bufio"
@@ -17,12 +17,12 @@ import (
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	"mediasoupgo/internal/FBS/Log"
-	fbsMessage "mediasoupgo/internal/FBS/Message"
-	"mediasoupgo/internal/FBS/Notification"
-	"mediasoupgo/internal/FBS/Request"
-	"mediasoupgo/internal/FBS/Response"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/FBS/Log"
+	fbsMessage "github.com/moyozi/mediasoup/internal/FBS/Message"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	"github.com/moyozi/mediasoup/internal/FBS/Response"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 const intWidth int = int(unsafe.Sizeof(0))
@@ -59,6 +59,8 @@ type Channel struct {
 	closed         atomic.Bool
 	nextId         atomic.Uint32
 	pid            int
+	writeMu        sync.Mutex
+	spawnOnce      sync.Once
 	sentsMutex     sync.RWMutex
 	sents          map[uint32]*sent
 	events.EventEmmiter[*Notification.NotificationT]
@@ -84,19 +86,25 @@ func (c *Channel) SetPid(pid int) {
 
 func (c *Channel) Close() {
 	if c.closed.CompareAndSwap(false, true) {
-		c.producerSocket.Close()
-		c.consumerSocket.Close()
+		if c.spawnDone != nil {
+			c.spawnOnce.Do(func() { close(c.spawnDone) })
+		}
+		if c.producerSocket != nil {
+			c.producerSocket.Close()
+		}
+		if c.consumerSocket != nil {
+			c.consumerSocket.Close()
+		}
 
 		// Wake every pending request: the worker is gone, so no response will
 		// ever arrive. Mirrors the Node Channel.close() which closes each sent.
 		c.sentsMutex.Lock()
 		for id, s := range c.sents {
-			s.response = &Response.ResponseT{
+			s.setResponse(&Response.ResponseT{
 				Accepted: false,
 				Error:    "ChannelClosedError",
 				Reason:   "channel closed, response never arrived",
-			}
-			close(s.notify)
+			})
 			delete(c.sents, id)
 		}
 		c.sentsMutex.Unlock()
@@ -119,13 +127,21 @@ func (c *Channel) Notify(
 		},
 	}
 
+	return c.writeMessage(m)
+}
+
+// writeMessage serializes one FlatBuffers frame and writes it atomically.
+// A write lock is required because a frame may exceed PIPE_BUF, in which case
+// concurrent writes to the worker pipe could interleave and corrupt the stream.
+func (c *Channel) writeMessage(m *fbsMessage.MessageT) error {
 	b := flatbuffers.NewBuilder(0)
 	b.FinishSizePrefixed(m.Pack(b))
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
 	_, err := c.producerSocket.Write(b.FinishedBytes())
-	if err != nil {
-		return err
-	}
-	return nil
+	return err
 }
 
 func (c *Channel) Request(
@@ -133,13 +149,11 @@ func (c *Channel) Request(
 	body *Request.BodyT,
 	handleId string,
 ) (*Response.ResponseT, error) {
-	if c.nextId.Load() < 4294967295 {
-	} else {
-		c.nextId.Store(1)
+	id := c.nextId.Add(1)
+	if id == 0 {
+		// Skip the reserved 0 id after uint32 wraparound.
+		id = c.nextId.Add(1)
 	}
-
-	var id uint32
-	id = c.nextId.Add(1)
 	m := &fbsMessage.MessageT{
 		Data: &fbsMessage.BodyT{
 			Type: fbsMessage.BodyRequest,
@@ -158,28 +172,30 @@ func (c *Channel) Request(
 		slog.Debug("request", "data", string(d))
 	}
 
-	b := flatbuffers.NewBuilder(0)
-	b.FinishSizePrefixed(m.Pack(b))
-
 	notify := make(chan struct{})
 	s := &sent{id: id, method: method, notify: notify}
 	c.addsent(s)
-	data := b.FinishedBytes()
-	_, err := c.producerSocket.Write(data)
-	if err != nil {
+	defer c.removesent(id)
+
+	if err := c.writeMessage(m); err != nil {
 		return nil, err
 	}
+
+	timer := time.NewTimer(requestTimeout)
+	defer timer.Stop()
+
 	select {
 	case <-notify:
-		c.removesent(id)
-		if s.response.Accepted {
-			return s.response, nil
-		} else {
-			return nil, errors.New(s.response.Reason)
+		resp := s.getResponse()
+		if resp == nil {
+			return nil, fmt.Errorf("request got no response [method:%d, handlerId:%s]", method, handleId)
 		}
+		if resp.Accepted {
+			return resp, nil
+		}
+		return nil, errors.New(resp.Reason)
 
-	case <-time.After(requestTimeout):
-		c.removesent(id)
+	case <-timer.C:
 		return nil, fmt.Errorf("request timeout [method:%d, handlerId:%s]", method, handleId)
 	}
 }
@@ -225,15 +241,14 @@ func (c *Channel) readLoop() error {
 func (c *Channel) processRespone(response *Response.ResponseT) {
 	s := c.getsent(response.Id)
 	if s != nil {
-		s.response = response
-		close(s.notify)
+		s.setResponse(response)
 	}
 }
 
 func (c *Channel) processNotification(notification *Notification.NotificationT) {
 	switch notification.Event {
 	case Notification.EventWORKER_RUNNING:
-		close(c.spawnDone)
+		c.spawnOnce.Do(func() { close(c.spawnDone) })
 	default:
 		c.Emit(events.EventName(notification.HandlerId), notification)
 
@@ -254,11 +269,28 @@ func (c *Channel) processLog(pid int, msgT *Log.LogT) {
 	}
 }
 
+// sent 表示一个已发出、等待应答的请求。
 type sent struct {
 	notify   chan struct{}
 	id       uint32
 	method   Request.Method
+	once     sync.Once
 	response *Response.ResponseT
+}
+
+// setResponse 记录应答并唤醒等待方。第一个到达的应答生效，后续调用忽略。
+// 写入 response 发生在 close(notify) 之前，因此 Request 在收到 <-notify
+// 之后读取 getResponse() 是安全的（不需要额外互斥锁）。
+func (s *sent) setResponse(r *Response.ResponseT) {
+	s.once.Do(func() {
+		s.response = r
+		close(s.notify)
+	})
+}
+
+// getResponse 读取应答，只能在 <-notify 返回之后调用。
+func (s *sent) getResponse() *Response.ResponseT {
+	return s.response
 }
 
 func (c *Channel) addsent(s *sent) {

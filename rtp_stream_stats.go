@@ -1,8 +1,8 @@
-package mediasoupgo
+package mediasoup
 
 import (
-	fbsrtpparameters "mediasoupgo/internal/FBS/RtpParameters"
-	fbsrtpstream "mediasoupgo/internal/FBS/RtpStream"
+	fbsrtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	fbsrtpstream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
 )
 
 // parseRtpStreamStats mirrors parseRtpStreamStats() of the Node.js

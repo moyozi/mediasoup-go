@@ -1,10 +1,10 @@
-package mediasoupgo
+package mediasoup
 
 import (
-	fbsconsumer "mediasoupgo/internal/FBS/Consumer"
-	rtpparameters "mediasoupgo/internal/FBS/RtpParameters"
-	fbsrtstream "mediasoupgo/internal/FBS/RtpStream"
-	fbsrtxstream "mediasoupgo/internal/FBS/RtxStream"
+	fbsconsumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
+	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	fbsrtstream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
+	fbsrtxstream "github.com/moyozi/mediasoup/internal/FBS/RtxStream"
 )
 
 // parseConsumerDumpResponse mirrors parseConsumerDumpResponse() of the Node.js

@@ -5,7 +5,7 @@ package DataProducer
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__SctpParameters "mediasoupgo/internal/FBS/SctpParameters"
+	FBS__SctpParameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
 )
 
 type DumpResponseT struct {

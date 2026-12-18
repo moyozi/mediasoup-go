@@ -1,27 +1,27 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 
-	fbsactivespeakerobserver "mediasoupgo/internal/FBS/ActiveSpeakerObserver"
-	fbsaudiolevelobserver "mediasoupgo/internal/FBS/AudioLevelObserver"
-	fbsdirecttransport "mediasoupgo/internal/FBS/DirectTransport"
-	fbspipetransport "mediasoupgo/internal/FBS/PipeTransport"
-	fbsplaintransport "mediasoupgo/internal/FBS/PlainTransport"
-	"mediasoupgo/internal/FBS/Request"
-	sctpassociation "mediasoupgo/internal/FBS/SctpAssociation"
+	fbsactivespeakerobserver "github.com/moyozi/mediasoup/internal/FBS/ActiveSpeakerObserver"
+	fbsaudiolevelobserver "github.com/moyozi/mediasoup/internal/FBS/AudioLevelObserver"
+	fbsdirecttransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
+	fbspipetransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
+	fbsplaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	sctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
 
-	router "mediasoupgo/internal/FBS/Router"
-	fbssrtpparameters "mediasoupgo/internal/FBS/SrtpParameters"
-	transport "mediasoupgo/internal/FBS/Transport"
-	webrtctransport "mediasoupgo/internal/FBS/WebRtcTransport"
-	worker "mediasoupgo/internal/FBS/Worker"
-	"mediasoupgo/internal/events"
-	"mediasoupgo/internal/smap"
+	router "github.com/moyozi/mediasoup/internal/FBS/Router"
+	fbssrtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	webrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	worker "github.com/moyozi/mediasoup/internal/FBS/Worker"
+	"github.com/moyozi/mediasoup/internal/events"
 
 	"github.com/google/uuid"
 )
@@ -38,17 +38,21 @@ func (r RouterInternal) RouterId() string {
 
 type routerImpl struct {
 	RouterInternal
-	rtpCapabilities *RtpCapabilities
+	// rtpCapabilities 用原子指针存：Router.UpdateMediaCodecs 会原地改写它，
+	// 而各 Transport 的 getRouterRtpCapabilities 回调会在任意 goroutine 读它。
+	// 用普通指针 + 赋值会产生数据竞争（-race 下必报）。
+	rtpCapabilities atomic.Pointer[RtpCapabilities]
 	channel         *Channel
 	closed          atomic.Bool
 	appData         RouterAppData
-	transports      *smap.Map[string, Transport]
-	producers       *smap.Map[string, Producer]
-	rtpObservers    *smap.Map[string, RtpObserver]
-	dataProudcers   *smap.Map[string, DataProducer]
-	// TODO
-	mapRouterPairPipeTransportPairPromise *smap.Map[string, PipeTransportPair]
-	observer                              RouterObserver
+	mu              sync.RWMutex
+	transports      map[string]Transport
+	producers       map[string]Producer
+	rtpObservers    map[string]RtpObserver
+	dataProducers   map[string]DataProducer
+	// pipeTransportPairs caches PipeTransport pairs keyed by the other Router id.
+	pipeTransportPairs map[string]PipeTransportPair
+	observer           RouterObserver
 	events.EventEmmiter[RouterEvents]
 }
 
@@ -59,19 +63,19 @@ func NewRouter(
 	appData RouterAppData,
 ) (Router, error) {
 	r := &routerImpl{
-		RouterInternal:                        RouterInternal{routerId: id},
-		rtpCapabilities:                       rtpCaps,
-		channel:                               channel,
-		closed:                                atomic.Bool{},
-		appData:                               appData,
-		transports:                            smap.New[string, Transport](),
-		producers:                             smap.New[string, Producer](),
-		rtpObservers:                          smap.New[string, RtpObserver](),
-		dataProudcers:                         smap.New[string, DataProducer](),
-		mapRouterPairPipeTransportPairPromise: smap.New[string, PipeTransportPair](),
-		observer:                              events.New[RouterObserverEvents](),
-		EventEmmiter:                          events.New[RouterEvents](),
+		RouterInternal:     RouterInternal{routerId: id},
+		channel:            channel,
+		closed:             atomic.Bool{},
+		appData:            appData,
+		transports:         make(map[string]Transport),
+		producers:          make(map[string]Producer),
+		rtpObservers:       make(map[string]RtpObserver),
+		dataProducers:      make(map[string]DataProducer),
+		pipeTransportPairs: make(map[string]PipeTransportPair),
+		observer:           events.New[RouterObserverEvents](),
+		EventEmmiter:       events.New[RouterEvents](),
 	}
+	r.rtpCapabilities.Store(rtpCaps)
 	r.handListenError()
 	return r, nil
 }
@@ -85,7 +89,38 @@ func (r *routerImpl) Closed() bool {
 }
 
 func (r *routerImpl) RtpCapabilities() *RtpCapabilities {
-	return r.rtpCapabilities
+	return r.rtpCapabilities.Load()
+}
+
+// UpdateMediaCodecs 用新的 codec 集合替换本 Router 的 RTP 能力。
+//
+// 对齐官方 Router.updateMediaCodecs()：它只在 SDK 侧重算
+// routerRtpCapabilities，**不发任何 worker 请求** —— worker 的 codec
+// 协商是逐条 Transport 做的，随后新建的 Producer/Consumer 会用新的
+// capabilities 走 ortc 计算。已经在跑的 producer/consumer 不受影响。
+//
+// 与官方一致，这里传入的 codecs 会被重新校验；校验不通过时保持原值不变
+// （官方是直接 throw，Go 用 error 返回，语义等价）。
+func (r *routerImpl) UpdateMediaCodecs(mediaCodecs []*RtpCodecCapability) error {
+	// 克隆一份，避免 GenerateRouterRtpCapabilities 就地改写调用方的数据
+	// （它会给 codec 补 Kind / Channels / Parameters 默认值）。
+	cloned := make([]*RtpCodecCapability, 0, len(mediaCodecs))
+	for _, c := range mediaCodecs {
+		if c == nil {
+			return errors.New("media codecs must not contain nil")
+		}
+		cc := *c
+		cloned = append(cloned, &cc)
+	}
+
+	caps, err := GenerateRouterRtpCapabilities(cloned)
+	if err != nil {
+		return err
+	}
+
+	r.rtpCapabilities.Store(caps)
+
+	return nil
 }
 
 func (r *routerImpl) AppData() RouterAppData {
@@ -101,52 +136,162 @@ func (r *routerImpl) Observer() RouterObserver {
 }
 
 func (r *routerImpl) Close() {
-	if r.closed.Load() {
+	if !r.closed.CompareAndSwap(false, true) {
 		return
 	}
-	r.closed.Store(true)
 
 	r.channel.Request(Request.MethodWORKER_CLOSE_ROUTER, &Request.BodyT{
 		Type:  Request.BodyWorker_CloseRouterRequest,
 		Value: &worker.CloseRouterRequestT{RouterId: r.routerId},
 	}, r.routerId)
 
-	r.transports.Range(func(key string, value Transport) bool {
-		value.RouterClosed()
-		return true
-	})
-	r.transports = smap.New[string, Transport]()
-	r.producers = smap.New[string, Producer]()
-	r.dataProudcers = smap.New[string, DataProducer]()
-	r.rtpObservers.Range(func(key string, value RtpObserver) bool {
-		value.RouterClosed()
-		return true
-	})
-	r.rtpObservers = smap.New[string, RtpObserver]()
+	r.closeChildren()
 	r.Emit("@close", RouterEvents{AtClose: struct{}{}})
 	r.observer.Emit("close", RouterObserverEvents{Close: struct{}{}})
 }
 
 func (r *routerImpl) WorkerClosed() {
-	if r.closed.Load() {
+	if !r.closed.CompareAndSwap(false, true) {
 		return
 	}
-	r.closed.Store(true)
 
-	r.transports.Range(func(key string, value Transport) bool {
-		value.RouterClosed()
-		return true
-	})
-	r.transports = smap.New[string, Transport]()
-	r.producers = smap.New[string, Producer]()
-	r.dataProudcers = smap.New[string, DataProducer]()
-	r.rtpObservers.Range(func(key string, value RtpObserver) bool {
-		value.RouterClosed()
-		return true
-	})
-	r.rtpObservers = smap.New[string, RtpObserver]()
+	r.closeChildren()
 	r.Emit("workerclose", RouterEvents{WorkerClose: struct{}{}})
 	r.observer.Emit("close", RouterObserverEvents{Close: struct{}{}})
+}
+
+func (r *routerImpl) closeChildren() {
+	r.mu.Lock()
+	transports := make([]Transport, 0, len(r.transports))
+	for _, transport := range r.transports {
+		transports = append(transports, transport)
+	}
+	observers := make([]RtpObserver, 0, len(r.rtpObservers))
+	for _, observer := range r.rtpObservers {
+		observers = append(observers, observer)
+	}
+	r.transports = make(map[string]Transport)
+	r.producers = make(map[string]Producer)
+	r.dataProducers = make(map[string]DataProducer)
+	r.rtpObservers = make(map[string]RtpObserver)
+	r.mu.Unlock()
+
+	for _, transport := range transports {
+		transport.RouterClosed()
+	}
+	for _, observer := range observers {
+		observer.RouterClosed()
+	}
+}
+
+func (r *routerImpl) currentRtpCapabilities() RtpCapabilities {
+	return *r.rtpCapabilities.Load()
+}
+
+func (r *routerImpl) getProducerById(id string) Producer {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.producers[id]
+}
+
+func (r *routerImpl) getDataProducerById(id string) DataProducer {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.dataProducers[id]
+}
+
+func (r *routerImpl) setTransport(id string, transport Transport) {
+	r.mu.Lock()
+	r.transports[id] = transport
+	r.mu.Unlock()
+}
+
+func (r *routerImpl) deleteTransport(id string) {
+	r.mu.Lock()
+	delete(r.transports, id)
+	r.mu.Unlock()
+}
+
+func (r *routerImpl) setProducer(producer Producer) {
+	r.mu.Lock()
+	r.producers[producer.ID()] = producer
+	r.mu.Unlock()
+}
+
+func (r *routerImpl) deleteProducer(id string) {
+	r.mu.Lock()
+	delete(r.producers, id)
+	r.mu.Unlock()
+}
+
+func (r *routerImpl) setDataProducer(producer DataProducer) {
+	r.mu.Lock()
+	r.dataProducers[producer.ID()] = producer
+	r.mu.Unlock()
+}
+
+func (r *routerImpl) deleteDataProducer(id string) {
+	r.mu.Lock()
+	delete(r.dataProducers, id)
+	r.mu.Unlock()
+}
+
+func (r *routerImpl) setRtpObserver(id string, observer RtpObserver) {
+	r.mu.Lock()
+	r.rtpObservers[id] = observer
+	r.mu.Unlock()
+}
+
+func (r *routerImpl) deleteRtpObserver(id string) {
+	r.mu.Lock()
+	delete(r.rtpObservers, id)
+	r.mu.Unlock()
+}
+
+func (r *routerImpl) getPipeTransportPair(key string) (PipeTransportPair, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	pair, ok := r.pipeTransportPairs[key]
+	return pair, ok
+}
+
+func (r *routerImpl) setPipeTransportPair(key string, pair PipeTransportPair) {
+	r.mu.Lock()
+	r.pipeTransportPairs[key] = pair
+	r.mu.Unlock()
+}
+
+// bindTransportEvents wires a Transport's public events into the Router maps.
+// The adapter converts the transport-specific event struct into its embedded
+// TransportEvents before calling the shared handler.
+func (r *routerImpl) bindTransportEvents(
+	transportID string,
+	on func(events.EventName, func(TransportEvents)),
+) {
+	on("@close", func(TransportEvents) {
+		r.deleteTransport(transportID)
+	})
+	on("@listenserverclose", func(TransportEvents) {
+		r.deleteTransport(transportID)
+	})
+	on("@newproducer", func(arg TransportEvents) {
+		r.setProducer(arg.Newproducer.Arg1)
+	})
+	on("@producerclose", func(arg TransportEvents) {
+		r.deleteProducer(arg.Producerclose.Arg1.ID())
+	})
+	on("@newdataproducer", func(arg TransportEvents) {
+		r.setDataProducer(arg.Newdataproducer.Arg1)
+	})
+	on("@dataproducerclose", func(arg TransportEvents) {
+		r.deleteDataProducer(arg.Dataproducerclose.Arg1.ID())
+	})
+}
+
+func (r *routerImpl) removePipeTransportPair(key string) {
+	r.mu.Lock()
+	delete(r.pipeTransportPairs, key)
+	r.mu.Unlock()
 }
 
 func (r *routerImpl) Dump(ctx context.Context) (*RouterDump, error) {
@@ -242,6 +387,50 @@ func parseRouterDumpResponse(data *router.DumpResponseT) *RouterDump {
 	return dump
 }
 
+// webRtcTransportProtocolResult 是 CreateWebRtcTransport 协议开关的最终值。
+type webRtcTransportProtocolResult struct {
+	enableUdp bool
+	enableTcp bool
+	preferUdp bool
+	preferTcp bool
+}
+
+// webRtcTransportProtocolDefaults 计算协议开关的默认值，对齐官方
+// Router.createWebRtcTransport()：
+//
+//	if (webRtcServer) { enableUdp ??= true; enableTcp ??= true; }
+//	else              { enableUdp ??= true; enableTcp ??= false; }
+//
+// 即给了 WebRtcServer 时 TCP 默认也开（一个端口两种协议复用），
+// 没给时默认只开 UDP —— 裸创建 WebRtcTransport 要自己监听端口，
+// 默认多开一个 TCP 端口既不是官方行为也是多余开销。
+//
+// preferUdp/preferTcp 只看自己的指针，不能拿 EnableUdp 的指针去解引用
+// （历史上这里写成 *options.EnableUdp，只给 PreferUdp 时会 nil panic）。
+func webRtcTransportProtocolDefaults(options *WebRtcTransportOptions) webRtcTransportProtocolResult {
+	useServer := options.WebRtcTransportListen != nil &&
+		options.WebRtcTransportListen.WebRtcServer != nil
+
+	out := webRtcTransportProtocolResult{
+		enableUdp: true,
+		enableTcp: useServer,
+	}
+	if options.EnableUdp != nil {
+		out.enableUdp = *options.EnableUdp
+	}
+	if options.EnableTcp != nil {
+		out.enableTcp = *options.EnableTcp
+	}
+	if options.PreferUdp != nil {
+		out.preferUdp = *options.PreferUdp
+	}
+	if options.PreferTcp != nil {
+		out.preferTcp = *options.PreferTcp
+	}
+
+	return out
+}
+
 func (r *routerImpl) CreateWebRtcTransport(
 	options *WebRtcTransportOptions,
 ) (WebRtcTransport, error) {
@@ -256,14 +445,13 @@ func (r *routerImpl) CreateWebRtcTransport(
 		len(options.WebRtcTransportListen.ListenInfos) > 0 {
 		return nil, errors.New("just choose one type ")
 	}
-	preferUdp := false
-	if options.PreferUdp != nil {
-		preferUdp = *options.EnableUdp
-	}
-	preferTcp := false
-	if options.PreferTcp != nil {
-		preferTcp = *options.PreferTcp
-	}
+
+	rtpDefaults := webRtcTransportProtocolDefaults(options)
+	preferUdp := rtpDefaults.preferUdp
+	preferTcp := rtpDefaults.preferTcp
+	enableUdp := rtpDefaults.enableUdp
+	enableTcp := rtpDefaults.enableTcp
+
 	initialavailableoutgoingbitrate := uint64(600000)
 	if options.InitialAvailableOutgoingBitrate != nil {
 		initialavailableoutgoingbitrate = *options.InitialAvailableOutgoingBitrate
@@ -279,14 +467,6 @@ func (r *routerImpl) CreateWebRtcTransport(
 	iceConsentTimeout := 30
 	if options.IceConsentTimeout != nil {
 		iceConsentTimeout = *options.IceConsentTimeout
-	}
-	enableUdp := true
-	enableTcp := true
-	if options.EnableUdp != nil {
-		enableUdp = *options.EnableUdp
-	}
-	if options.EnableTcp != nil {
-		enableTcp = *options.EnableTcp
 	}
 	transportId := uuid.NewString()
 	req := &router.CreateWebRtcTransportRequestT{
@@ -371,36 +551,15 @@ func (r *routerImpl) CreateWebRtcTransport(
 		},
 		r.channel,
 		TransportAppData(r.appData),
-		func() RtpCapabilities {
-			return *r.rtpCapabilities
-		}, func(s string) Producer {
-			p, _ := r.producers.Get(s)
-			return p
-		}, func(s string) DataProducer {
-			dp, _ := r.dataProudcers.Get(s)
-			return dp
-		},
+		r.currentRtpCapabilities,
+		r.getProducerById,
+		r.getDataProducerById,
 		enableBwe,
 	)
 	id := transportId
-	r.transports.Set(id, p)
-	p.On("@close", func(arg WebRtcTransportEvents) {
-		r.transports.Delete(id)
-	})
-	p.On("@listenserverclose", func(arg WebRtcTransportEvents) {
-		r.transports.Delete(id)
-	})
-	p.On("@newproducer", func(arg WebRtcTransportEvents) {
-		r.producers.Set(arg.Newproducer.Arg1.ID(), arg.Newproducer.Arg1)
-	})
-	p.On("@producerclose", func(arg WebRtcTransportEvents) {
-		r.producers.Delete(arg.Producerclose.Arg1.ID())
-	})
-	p.On("@newdataproducer", func(arg WebRtcTransportEvents) {
-		r.dataProudcers.Set(arg.Newdataproducer.Arg1.ID(), arg.Newdataproducer.Arg1)
-	})
-	p.On("@dataproducerclose", func(arg WebRtcTransportEvents) {
-		r.dataProudcers.Delete(arg.Dataproducerclose.Arg1.ID())
+	r.setTransport(id, p)
+	r.bindTransportEvents(id, func(name events.EventName, cb func(TransportEvents)) {
+		p.On(name, func(arg WebRtcTransportEvents) { cb(arg.TransportEvents) })
 	})
 	r.observer.Emit(
 		"newtransport",
@@ -428,16 +587,8 @@ func ToWebRtcTransportData(resp2 *webrtctransport.DumpResponseT) *WebRtcTranspor
 		)
 	}
 
-	if resp2.Base != nil && resp2.Base.SctpParameters != nil {
-		data.sctpParameters = &SctpParameters{
-			Port:                        resp2.Base.SctpParameters.Port,
-			MaxSendMessageSize:          resp2.Base.SctpParameters.MaxSendMessageSize,
-			MaxReceiveMessageSize:       resp2.Base.SctpParameters.MaxReceiveMessageSize,
-			SendBufferSize:              resp2.Base.SctpParameters.SendBufferSize,
-			PerStreamSendQueueLimit:     resp2.Base.SctpParameters.PerStreamSendQueueLimit,
-			MaxReceiverWindowBufferSize: resp2.Base.SctpParameters.MaxReceiverWindowBufferSize,
-			IsDataChannel:               resp2.Base.SctpParameters.IsDataChannel,
-		}
+	if resp2.Base != nil {
+		data.sctpParameters = toSctpParameters(resp2.Base.SctpParameters)
 	}
 	if resp2.IceParameters != nil {
 		data.iceParameters = IceParameters{
@@ -446,18 +597,7 @@ func ToWebRtcTransportData(resp2 *webrtctransport.DumpResponseT) *WebRtcTranspor
 			IceLite:          &resp2.IceParameters.IceLite,
 		}
 	}
-	if resp2.IceSelectedTuple != nil {
-		data.iceSelectedTuple = &TransportTuple{
-			LocalIP:      resp2.IceSelectedTuple.LocalAddress,
-			LocalAddress: resp2.IceSelectedTuple.LocalAddress,
-			LocalPort:    resp2.IceSelectedTuple.LocalPort,
-			RemoteIP:     &resp2.IceSelectedTuple.RemoteIp,
-			RemotePort:   &resp2.IceSelectedTuple.RemotePort,
-			Protocol: TransportProtocol(
-				strings.ToLower(resp2.IceSelectedTuple.Protocol.String()),
-			),
-		}
-	}
+	data.iceSelectedTuple = toTransportTuple(resp2.IceSelectedTuple)
 	if len(resp2.IceCandidates) > 0 {
 		var iceCandidates []*IceCandidate
 		for _, v := range resp2.IceCandidates {
@@ -625,44 +765,11 @@ func (r *routerImpl) CreatePlainTransport(options *PlainTransportOptions) (Plain
 		return nil, err
 	}
 	resp2 := resp.Body.Value.(*fbsplaintransport.DumpResponseT)
-	var tuple *TransportTuple
-	if resp2.Tuple != nil {
-		tuple = &TransportTuple{
-			LocalIP:      resp2.Tuple.LocalAddress,
-			LocalAddress: resp2.Tuple.LocalAddress,
-			LocalPort:    resp2.Tuple.LocalPort,
-			RemoteIP:     &resp2.Tuple.RemoteIp,
-			RemotePort:   &resp2.Tuple.RemotePort,
-			Protocol: TransportProtocol(
-				strings.ToLower(resp2.Tuple.Protocol.String()),
-			),
-		}
-	}
-	var rtcpTuple *TransportTuple
-
-	if resp2.RtcpTuple != nil {
-		rtcpTuple = &TransportTuple{
-			LocalIP:      resp2.Tuple.LocalAddress,
-			LocalAddress: resp2.Tuple.LocalAddress,
-			LocalPort:    resp2.Tuple.LocalPort,
-			RemoteIP:     &resp2.Tuple.RemoteIp,
-			RemotePort:   &resp2.Tuple.RemotePort,
-			Protocol: TransportProtocol(
-				strings.ToLower(resp2.Tuple.Protocol.String()),
-			),
-		}
-	}
+	tuple := toTransportTuple(resp2.Tuple)
+	rtcpTuple := toTransportTuple(resp2.RtcpTuple)
 	var sctpParameters *SctpParameters
-	if resp2.Base != nil && resp2.Base.SctpParameters != nil {
-		sctpParameters = &SctpParameters{
-			Port:                        resp2.Base.SctpParameters.Port,
-			MaxSendMessageSize:          resp2.Base.SctpParameters.MaxSendMessageSize,
-			MaxReceiveMessageSize:       resp2.Base.SctpParameters.MaxReceiveMessageSize,
-			SendBufferSize:              resp2.Base.SctpParameters.SendBufferSize,
-			PerStreamSendQueueLimit:     resp2.Base.SctpParameters.PerStreamSendQueueLimit,
-			MaxReceiverWindowBufferSize: resp2.Base.SctpParameters.MaxReceiverWindowBufferSize,
-			IsDataChannel:               resp2.Base.SctpParameters.IsDataChannel,
-		}
+	if resp2.Base != nil {
+		sctpParameters = toSctpParameters(resp2.Base.SctpParameters)
 	}
 	plainTransportData := &PlainTransportData{
 		rtcpMux:        resp2.RtcpMux,
@@ -683,35 +790,14 @@ func (r *routerImpl) CreatePlainTransport(options *PlainTransportOptions) (Plain
 	}
 
 	p := NewPlainTransport(plainTransportData, TransportInternal{RouterInternal: r.RouterInternal, transportId: id}, r.channel, TransportAppData(r.appData),
-		func() RtpCapabilities {
-			return *r.rtpCapabilities
-		}, func(s string) Producer {
-			x, _ := r.producers.Get(s)
-			return x
-		}, func(s string) DataProducer {
-			x, _ := r.dataProudcers.Get(s)
-			return x
-		},
+		r.currentRtpCapabilities,
+		r.getProducerById,
+		r.getDataProducerById,
 		enableBwe,
 	)
-	r.transports.Set(id, p)
-	p.On("@close", func(arg PlainTransportEvents) {
-		r.transports.Delete(id)
-	})
-	p.On("@listenserverclose", func(arg PlainTransportEvents) {
-		r.transports.Delete(id)
-	})
-	p.On("@newproducer", func(arg PlainTransportEvents) {
-		r.producers.Set(arg.Newproducer.Arg1.ID(), arg.Newproducer.Arg1)
-	})
-	p.On("@producerclose", func(arg PlainTransportEvents) {
-		r.producers.Delete(arg.Producerclose.Arg1.ID())
-	})
-	p.On("@newdataproducer", func(arg PlainTransportEvents) {
-		r.dataProudcers.Set(arg.Newdataproducer.Arg1.ID(), arg.Newdataproducer.Arg1)
-	})
-	p.On("@dataproducerclose", func(arg PlainTransportEvents) {
-		r.dataProudcers.Delete(arg.Dataproducerclose.Arg1.ID())
+	r.setTransport(id, p)
+	r.bindTransportEvents(id, func(name events.EventName, cb func(TransportEvents)) {
+		p.On(name, func(arg PlainTransportEvents) { cb(arg.TransportEvents) })
 	})
 	r.observer.Emit(
 		"newtransport",
@@ -787,35 +873,14 @@ func (r *routerImpl) CreatePipeTransport(options *PipeTransportOptions) (PipeTra
 	p := NewPipeTransport(
 		ToPipeTransportData(resp2),
 		TransportInternal{RouterInternal: r.RouterInternal, transportId: transportId}, r.channel, TransportAppData(r.appData),
-		func() RtpCapabilities {
-			return *r.rtpCapabilities
-		}, func(s string) Producer {
-			x, _ := r.producers.Get(s)
-			return x
-		}, func(s string) DataProducer {
-			x, _ := r.dataProudcers.Get(s)
-			return x
-		},
+		r.currentRtpCapabilities,
+		r.getProducerById,
+		r.getDataProducerById,
 	)
 
-	r.transports.Set(transportId, p)
-	p.On("@close", func(arg PipeTransportEvents) {
-		r.transports.Delete(transportId)
-	})
-	p.On("@listenserverclose", func(arg PipeTransportEvents) {
-		r.transports.Delete(transportId)
-	})
-	p.On("@newproducer", func(arg PipeTransportEvents) {
-		r.producers.Set(arg.Newproducer.Arg1.ID(), arg.Newproducer.Arg1)
-	})
-	p.On("@producerclose", func(arg PipeTransportEvents) {
-		r.producers.Delete(arg.Producerclose.Arg1.ID())
-	})
-	p.On("@newdataproducer", func(arg PipeTransportEvents) {
-		r.dataProudcers.Set(arg.Newdataproducer.Arg1.ID(), arg.Newdataproducer.Arg1)
-	})
-	p.On("@dataproducerclose", func(arg PipeTransportEvents) {
-		r.dataProudcers.Delete(arg.Dataproducerclose.Arg1.ID())
+	r.setTransport(transportId, p)
+	r.bindTransportEvents(transportId, func(name events.EventName, cb func(TransportEvents)) {
+		p.On(name, func(arg PipeTransportEvents) { cb(arg.TransportEvents) })
 	})
 	r.observer.Emit(
 		"newtransport",
@@ -835,28 +900,11 @@ func ToPipeTransportData(resp2 *fbspipetransport.DumpResponseT) *PipeTransportDa
 		)
 	}
 
-	if resp2.Tuple != nil {
-		data.tuple = TransportTuple{
-			LocalIP:      resp2.Tuple.LocalAddress,
-			LocalAddress: resp2.Tuple.LocalAddress,
-			LocalPort:    resp2.Tuple.LocalPort,
-			RemoteIP:     &resp2.Tuple.RemoteIp,
-			RemotePort:   &resp2.Tuple.RemotePort,
-			Protocol: TransportProtocol(
-				strings.ToLower(resp2.Tuple.Protocol.String()),
-			),
-		}
+	if tuple := toTransportTuple(resp2.Tuple); tuple != nil {
+		data.tuple = *tuple
 	}
-	if resp2.Base != nil && resp2.Base.SctpParameters != nil {
-		data.sctpParameters = &SctpParameters{
-			Port:                        resp2.Base.SctpParameters.Port,
-			MaxSendMessageSize:          resp2.Base.SctpParameters.MaxSendMessageSize,
-			MaxReceiveMessageSize:       resp2.Base.SctpParameters.MaxReceiveMessageSize,
-			SendBufferSize:              resp2.Base.SctpParameters.SendBufferSize,
-			PerStreamSendQueueLimit:     resp2.Base.SctpParameters.PerStreamSendQueueLimit,
-			MaxReceiverWindowBufferSize: resp2.Base.SctpParameters.MaxReceiverWindowBufferSize,
-			IsDataChannel:               resp2.Base.SctpParameters.IsDataChannel,
-		}
+	if resp2.Base != nil {
+		data.sctpParameters = toSctpParameters(resp2.Base.SctpParameters)
 	}
 	return data
 }
@@ -895,49 +943,20 @@ func (r *routerImpl) CreateDirectTransport(
 	}
 	resp2 := resp.Body.Value.(*fbsdirecttransport.DumpResponseT)
 	var sctpParameters *SctpParameters
-	if resp2.Base != nil && resp2.Base.SctpParameters != nil {
-		sctpParameters = &SctpParameters{
-			Port:                        resp2.Base.SctpParameters.Port,
-			MaxSendMessageSize:          resp2.Base.SctpParameters.MaxSendMessageSize,
-			MaxReceiveMessageSize:       resp2.Base.SctpParameters.MaxReceiveMessageSize,
-			SendBufferSize:              resp2.Base.SctpParameters.SendBufferSize,
-			PerStreamSendQueueLimit:     resp2.Base.SctpParameters.PerStreamSendQueueLimit,
-			MaxReceiverWindowBufferSize: resp2.Base.SctpParameters.MaxReceiverWindowBufferSize,
-			IsDataChannel:               resp2.Base.SctpParameters.IsDataChannel,
-		}
+	if resp2.Base != nil {
+		sctpParameters = toSctpParameters(resp2.Base.SctpParameters)
 	}
 	p := NewDirectTransport(&DirectTransportData{
 		sctpParameters: sctpParameters,
 	}, TransportInternal{RouterInternal: r.RouterInternal, transportId: id}, r.channel, TransportAppData(r.appData),
-		func() RtpCapabilities {
-			return *r.rtpCapabilities
-		}, func(s string) Producer {
-			x, _ := r.producers.Get(s)
-			return x
-		}, func(s string) DataProducer {
-			x, _ := r.dataProudcers.Get(s)
-			return x
-		},
+		r.currentRtpCapabilities,
+		r.getProducerById,
+		r.getDataProducerById,
 	)
 
-	r.transports.Set(id, p)
-	p.On("@close", func(arg DirectTransportEvents) {
-		r.transports.Delete(id)
-	})
-	p.On("@listenserverclose", func(arg DirectTransportEvents) {
-		r.transports.Delete(id)
-	})
-	p.On("@newproducer", func(arg DirectTransportEvents) {
-		r.producers.Set(arg.Newproducer.Arg1.ID(), arg.Newproducer.Arg1)
-	})
-	p.On("@producerclose", func(arg DirectTransportEvents) {
-		r.producers.Delete(arg.Producerclose.Arg1.ID())
-	})
-	p.On("@newdataproducer", func(arg DirectTransportEvents) {
-		r.dataProudcers.Set(arg.Newdataproducer.Arg1.ID(), arg.Newdataproducer.Arg1)
-	})
-	p.On("@dataproducerclose", func(arg DirectTransportEvents) {
-		r.dataProudcers.Delete(arg.Dataproducerclose.Arg1.ID())
+	r.setTransport(id, p)
+	r.bindTransportEvents(id, func(name events.EventName, cb func(TransportEvents)) {
+		p.On(name, func(arg DirectTransportEvents) { cb(arg.TransportEvents) })
 	})
 	r.observer.Emit(
 		"newtransport",
@@ -1020,12 +1039,12 @@ func (r *routerImpl) PipeToRouter(options *PipeToRouterOptions) (PipeToRouterRes
 	var dataProducer DataProducer
 
 	if hasProducerID {
-		producer, _ = r.producers.Get(*options.ProducerID)
+		producer = r.getProducerById(*options.ProducerID)
 		if producer == nil {
 			return PipeToRouterResult{}, errors.New("Producer not found")
 		}
 	} else {
-		dataProducer, _ = r.dataProudcers.Get(*options.DataProducerID)
+		dataProducer = r.getDataProducerById(*options.DataProducerID)
 		if dataProducer == nil {
 			return PipeToRouterResult{}, errors.New("DataProducer not found")
 		}
@@ -1033,7 +1052,7 @@ func (r *routerImpl) PipeToRouter(options *PipeToRouterOptions) (PipeToRouterRes
 
 	pipeTransportPairKey := options.Router.Id()
 
-	pipeTransportPair, ok := r.mapRouterPairPipeTransportPairPromise.Get(pipeTransportPairKey)
+	pipeTransportPair, ok := r.getPipeTransportPair(pipeTransportPairKey)
 
 	var localPipeTransport PipeTransport
 	var remotePipeTransport PipeTransport
@@ -1055,9 +1074,7 @@ func (r *routerImpl) PipeToRouter(options *PipeToRouterOptions) (PipeToRouterRes
 
 		// The pair has just been stored by createAndConnectPipeTransport(), so
 		// read it back to get the remote PipeTransport.
-		pipeTransportPair, _ = r.mapRouterPairPipeTransportPairPromise.Get(
-			pipeTransportPairKey,
-		)
+		pipeTransportPair, _ = r.getPipeTransportPair(pipeTransportPairKey)
 		remotePipeTransport = pipeTransportPair[options.Router.Id()]
 	}
 
@@ -1157,34 +1174,34 @@ func (r *routerImpl) createAndConnectPipeTransport(
 		remoteRouter.Id(): remotePipeTransport,
 	}
 
-	r.mapRouterPairPipeTransportPairPromise.Set(pipeTransportPairKey, pipeTransportPair)
+	r.setPipeTransportPair(pipeTransportPairKey, pipeTransportPair)
 
-	if pairer, ok := remoteRouter.(interface {
-		AddPipeTransportPair(string, PipeTransportPair)
-	}); ok {
-		pairer.AddPipeTransportPair(r.routerId, pipeTransportPair)
+	remoteRouter.AddPipeTransportPair(r.routerId, pipeTransportPair)
+
+	var cleaned atomic.Bool
+	cleanup := func(closed PipeTransport) {
+		if !cleaned.CompareAndSwap(false, true) {
+			return
+		}
+
+		r.removePipeTransportPair(pipeTransportPairKey)
+		if remote, ok := remoteRouter.(interface{ removePipeTransportPair(string) }); ok {
+			remote.removePipeTransportPair(r.routerId)
+		}
+		if localPipeTransport != closed {
+			localPipeTransport.Close()
+		}
+		if remotePipeTransport != closed {
+			remotePipeTransport.Close()
+		}
 	}
 
-	closeLocal := func() {
-		remotePipeTransport.Close()
-		r.mapRouterPairPipeTransportPairPromise.Delete(pipeTransportPairKey)
-	}
-	closeRemote := func() {
-		localPipeTransport.Close()
-		r.mapRouterPairPipeTransportPairPromise.Delete(pipeTransportPairKey)
-	}
-
-	if observer, ok := localPipeTransport.Observer().(interface {
-		On(events.EventName, ...events.Listener[PipeTransportObserverEvents])
-	}); ok {
-		observer.On("close", func(PipeTransportObserverEvents) { closeLocal() })
-	}
-
-	if observer, ok := remotePipeTransport.Observer().(interface {
-		On(events.EventName, ...events.Listener[PipeTransportObserverEvents])
-	}); ok {
-		observer.On("close", func(PipeTransportObserverEvents) { closeRemote() })
-	}
+	localPipeTransport.Observer().On("close", func(PipeTransportObserverEvents) {
+		cleanup(localPipeTransport)
+	})
+	remotePipeTransport.Observer().On("close", func(PipeTransportObserverEvents) {
+		cleanup(remotePipeTransport)
+	})
 
 	return localPipeTransport, nil
 }
@@ -1344,12 +1361,9 @@ func (r *routerImpl) pipeDataProducerTo(
 
 func (r *routerImpl) AddPipeTransportPair(
 	pipeTransportPairKey string,
-	pipeTransportPairPromise PipeTransportPair,
+	pipeTransportPair PipeTransportPair,
 ) {
-	r.mapRouterPairPipeTransportPairPromise.Set(
-		pipeTransportPairKey,
-		pipeTransportPairPromise,
-	)
+	r.setPipeTransportPair(pipeTransportPairKey, pipeTransportPair)
 }
 
 // CreateActiveSpeakerObserver creates an ActiveSpeakerObserver.
@@ -1386,13 +1400,11 @@ func (r *routerImpl) CreateActiveSpeakerObserver(
 		RtpObserverInternal{RouterInternal: r.RouterInternal, rtpObserverId: id},
 		r.channel,
 		RtpObserverAppData(r.appData),
-		func(producerId string) Producer {
-			x, _ := r.producers.Get(producerId)
-			return x
-		},
+		r.getProducerById,
 	)
+	r.setRtpObserver(id, aso)
 	aso.On("@close", func(arg ActiveSpeakerObserverEvents) {
-		r.rtpObservers.Delete(aso.ID())
+		r.deleteRtpObserver(aso.ID())
 	})
 	r.observer.Emit(
 		"newrtpobserver",
@@ -1457,16 +1469,12 @@ func (r *routerImpl) CreateAudioLevelObserver(
 		RtpObserverInternal{RouterInternal: r.RouterInternal, rtpObserverId: id},
 		r.channel,
 		RtpObserverAppData(r.appData),
-		func(producerId string) Producer {
-			x, _ := r.producers.Get(producerId)
-			return x
-		},
+		r.getProducerById,
 	)
+	r.setRtpObserver(id, alo)
 	alo.On("@close", func(arg AudioLevelObserverEvents) {
-		r.rtpObservers.Delete(alo.ID())
+		r.deleteRtpObserver(alo.ID())
 	})
-
-	r.rtpObservers.Set(id, alo)
 	r.observer.Emit(
 		"newrtpobserver",
 		RouterObserverEvents{Newrtpobserver: events.NewEvent1(RtpObserver(alo))},
@@ -1475,8 +1483,8 @@ func (r *routerImpl) CreateAudioLevelObserver(
 }
 
 func (r *routerImpl) CanConsume(producerId string, rtpCapabilities *RtpCapabilities) bool {
-	producer, ok := r.producers.Get(producerId)
-	if !ok {
+	producer := r.getProducerById(producerId)
+	if producer == nil {
 		return false
 	}
 	can, err := CanConsume(new(producer.ConsumableRTPParameters()), rtpCapabilities)

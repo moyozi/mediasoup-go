@@ -1,14 +1,15 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"log/slog"
 	"strings"
+	"sync"
 
-	"mediasoupgo/internal/FBS/Notification"
-	"mediasoupgo/internal/FBS/Request"
-	transport "mediasoupgo/internal/FBS/Transport"
-	webrtctransport "mediasoupgo/internal/FBS/WebRtcTransport"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	webrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 var _ WebRtcTransport = &webRtcTransportImpl{}
@@ -32,6 +33,14 @@ type webRtcTransportImpl struct {
 	data *WebRtcTransportData
 	events.EventEmmiter[WebRtcTransportEvents]
 	observer events.EventEmmiter[WebRtcTransportObserverEvents]
+
+	// dataMu 保护 WebRtcTransportData 的每个字段。
+	//
+	// 这些字段会被 worker 通知线程写（ICE/DTLS/SCTP 状态变化、selected
+	// tuple、远端证书），同时任意 goroutine 都可能通过 IceState()、
+	// DtlsParameters() 等 getter 读；RestartIce()/Connect() 还会在调用方
+	// goroutine 写 iceParameters/dtlsParameters。无锁访问会被 -race 抓到。
+	dataMu sync.RWMutex
 }
 
 func NewWebRtcTransport(
@@ -90,56 +99,107 @@ func (w *webRtcTransportImpl) Observer() WebRtcTransportObserver {
 // ICE role
 // Always returns "controlled"
 func (w *webRtcTransportImpl) IceRole() string {
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
 	return string(w.data.iceRole)
 }
 
 // ICE parameters
 func (w *webRtcTransportImpl) IceParameters() IceParameters {
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
 	return w.data.iceParameters
 }
 
 // ICE candidates
 func (w *webRtcTransportImpl) IceCandidates() []*IceCandidate {
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
 	return w.data.iceCandidates
 }
 
 // ICE state
 func (w *webRtcTransportImpl) IceState() IceState {
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
 	return w.data.iceState
 }
 
 // ICE selected tuple
 func (w *webRtcTransportImpl) IceSelectedTuple() *TransportTuple {
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
 	return w.data.iceSelectedTuple
 }
 
 // DTLS parameters
 func (w *webRtcTransportImpl) DtlsParameters() DtlsParameters {
-	return w.data.dtlsParameters
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
+	// 深拷贝 Role 指针：Connect() 会整体替换该指针（写入新分配的值），
+	// 直接把指针交出去等于让调用方在锁外读它。
+	out := w.data.dtlsParameters
+	if out.Role != nil {
+		role := *out.Role
+		out.Role = &role
+	}
+
+	return out
 }
 
 // DTLS state
 func (w *webRtcTransportImpl) DtlsState() DtlsState {
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
 	return w.data.dtlsState
 }
 
 // Remote certificate in PEM format
 func (w *webRtcTransportImpl) DtlsRemoteCert() *string {
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
 	return w.data.dtlsRemoteCert
 }
 
 // SCTP parameters
 func (w *webRtcTransportImpl) SctpParameters() *SctpParameters {
-	return w.data.sctpParameters
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
+	if w.data.sctpParameters == nil {
+		return nil
+	}
+	// 拷贝一份：返回内部指针会让调用方在锁外读被保护的字段。
+	cloned := *w.data.sctpParameters
+
+	return &cloned
 }
 
 // SCTP state
 func (w *webRtcTransportImpl) SctpState() *SctpState {
-	return &w.data.sctpState
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
+	// 返回副本：直接返回 &w.data.sctpState 会让调用方在锁外读该字段，
+	// 与通知线程的写入竞争（-race 会抓到）。
+	state := w.data.sctpState
+
+	return &state
 }
 
 // SCTP negotiated capabilities
 func (w *webRtcTransportImpl) SctpNegotiatedCapabilities() *SctpNegotiatedCapabilities {
+	w.dataMu.RLock()
+	defer w.dataMu.RUnlock()
+
 	if w.data.sctpNegotiatedCapabilities == nil {
 		return nil
 	}
@@ -149,14 +209,23 @@ func (w *webRtcTransportImpl) SctpNegotiatedCapabilities() *SctpNegotiatedCapabi
 	return &cloned
 }
 
-func (w *webRtcTransportImpl) Close() {
-	if w.closed.Load() {
-		return
-	}
+// markStatesClosed 把 ICE/DTLS/SCTP 状态置为 closed 并清掉 selected tuple。
+// 官方在 close()/routerClosed()/listenServerClosed() 里都做同样的事。
+func (w *webRtcTransportImpl) markStatesClosed() {
+	w.dataMu.Lock()
+	defer w.dataMu.Unlock()
+
 	w.data.iceState = "closed"
 	w.data.iceSelectedTuple = nil
 	w.data.dtlsState = "closed"
 	w.data.sctpState = "closed"
+}
+
+func (w *webRtcTransportImpl) Close() {
+	if w.closed.Load() {
+		return
+	}
+	w.markStatesClosed()
 	w.transportImpl.Close()
 }
 
@@ -164,10 +233,7 @@ func (w *webRtcTransportImpl) RouterClosed() {
 	if w.closed.Load() {
 		return
 	}
-	w.data.iceState = "closed"
-	w.data.iceSelectedTuple = nil
-	w.data.dtlsState = "closed"
-	w.data.sctpState = "closed"
+	w.markStatesClosed()
 	w.transportImpl.RouterClosed()
 }
 
@@ -175,10 +241,7 @@ func (w *webRtcTransportImpl) ListenServerClosed() {
 	if w.closed.Load() {
 		return
 	}
-	w.data.iceState = "closed"
-	w.data.iceSelectedTuple = nil
-	w.data.dtlsState = "closed"
-	w.data.sctpState = "closed"
+	w.markStatesClosed()
 	w.transportImpl.ListenServerClosed()
 }
 
@@ -238,9 +301,11 @@ func (w *webRtcTransportImpl) Connect(dtlsParameters DtlsParameters) (_ error) {
 		return err
 	}
 	resp2 := response.Body.Value.(*webrtctransport.ConnectResponseT)
+	w.dataMu.Lock()
 	w.data.dtlsParameters.Role = new(
 		DtlsRole(strings.ToLower(resp2.DtlsLocalRole.String())),
 	)
+	w.dataMu.Unlock()
 	return nil
 }
 
@@ -255,11 +320,20 @@ func (w *webRtcTransportImpl) RestartIce() (_ IceParameters, _ error) {
 		return IceParameters{}, err
 	}
 	resp2 := resp.Body.Value.(*transport.RestartIceResponseT)
-	return IceParameters{
+	iceParameters := IceParameters{
 		UsernameFragment: resp2.UsernameFragment,
 		Password:         resp2.Password,
 		IceLite:          &resp2.IceLite,
-	}, nil
+	}
+
+	// 官方 restartIce() 里有 this.#data.iceParameters = iceParameters。
+	// 不更新的话 IceParameters() 返回的还是重启前的旧地址：客户端拿旧
+	// usernameFragment/password 重连会被 ICE 直接拒绝，且是静默失败。
+	w.dataMu.Lock()
+	w.data.iceParameters = iceParameters
+	w.dataMu.Unlock()
+
+	return iceParameters, nil
 }
 
 func (w *webRtcTransportImpl) handleWorkerNotifications() {
@@ -269,7 +343,9 @@ func (w *webRtcTransportImpl) handleWorkerNotifications() {
 			value := arg.Body.Value.(*webrtctransport.IceStateChangeNotificationT)
 			iceState := IceState(strings.ToLower(value.IceState.String()))
 
+			w.dataMu.Lock()
 			w.data.iceState = IceState(iceState)
+			w.dataMu.Unlock()
 			w.Emit(
 				"icestatechange",
 				WebRtcTransportEvents{IceStateChange: events.NewEvent1(iceState)},
@@ -289,7 +365,9 @@ func (w *webRtcTransportImpl) handleWorkerNotifications() {
 				RemotePort:   &value.Tuple.RemotePort,
 				Protocol:     TransportProtocol(strings.ToLower(value.Tuple.Protocol.String())),
 			}
+			w.dataMu.Lock()
 			w.data.iceSelectedTuple = iceSelectedTuple
+			w.dataMu.Unlock()
 			w.Emit(
 				"iceselectedtuplechange",
 				WebRtcTransportEvents{IceSelectedTupleChange: events.NewEvent1(*iceSelectedTuple)},
@@ -306,28 +384,35 @@ func (w *webRtcTransportImpl) handleWorkerNotifications() {
 			// The FlatBuffers enum name is upper case (CONNECTED), while the
 			// DtlsState values are lower case, so that the comparison below can
 			// match ConnectedDtlsState.
-			w.data.dtlsState = DtlsState(strings.ToLower(value.DtlsState.String()))
-			if w.data.dtlsState == ConnectedDtlsState {
-				w.data.dtlsRemoteCert = &value.RemoteCert
+			dtlsState := DtlsState(strings.ToLower(value.DtlsState.String()))
+			w.dataMu.Lock()
+			w.data.dtlsState = dtlsState
+			if dtlsState == ConnectedDtlsState {
+				remoteCert := value.RemoteCert
+				w.data.dtlsRemoteCert = &remoteCert
 			}
+			w.dataMu.Unlock()
 			w.Emit(
 				"dtlsstatechange",
-				WebRtcTransportEvents{DtlsStateChange: events.NewEvent1(w.data.dtlsState)},
+				WebRtcTransportEvents{DtlsStateChange: events.NewEvent1(dtlsState)},
 			)
 			w.observer.Emit(
 				"dtlsstatechange",
-				WebRtcTransportObserverEvents{DtlsStateChange: events.NewEvent1(w.data.dtlsState)},
+				WebRtcTransportObserverEvents{DtlsStateChange: events.NewEvent1(dtlsState)},
 			)
 		case Notification.EventTRANSPORT_SCTP_STATE_CHANGE:
 			value := arg.Body.Value.(*transport.SctpStateChangeNotificationT)
-			w.data.sctpState = SctpState(strings.ToLower(value.SctpState.String()))
+			sctpState := SctpState(strings.ToLower(value.SctpState.String()))
+			w.dataMu.Lock()
+			w.data.sctpState = sctpState
+			w.dataMu.Unlock()
 			w.Emit(
 				"sctpstatechange",
-				WebRtcTransportEvents{SctpStateChange: events.NewEvent1(w.data.sctpState)},
+				WebRtcTransportEvents{SctpStateChange: events.NewEvent1(sctpState)},
 			)
 			w.observer.Emit(
 				"sctpstatechange",
-				WebRtcTransportObserverEvents{SctpStateChange: events.NewEvent1(w.data.sctpState)},
+				WebRtcTransportObserverEvents{SctpStateChange: events.NewEvent1(sctpState)},
 			)
 		case Notification.EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
 			value := arg.Body.Value.(*transport.SctpNegotiatedCapabilitiesNotificationT)
@@ -340,7 +425,9 @@ func (w *webRtcTransportImpl) handleWorkerNotifications() {
 				}
 			}
 
+			w.dataMu.Lock()
 			w.data.sctpNegotiatedCapabilities = &sctpNegotiatedCapabilities
+			w.dataMu.Unlock()
 
 			w.HandleSctpNegotiatedCapabilities(sctpNegotiatedCapabilities)
 		case Notification.EventTRANSPORT_TRACE:

@@ -1,11 +1,11 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	"mediasoupgo/internal/FBS/Notification"
-	fbswebrtctransport "mediasoupgo/internal/FBS/WebRtcTransport"
-	"mediasoupgo/internal/events"
+	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	"github.com/moyozi/mediasoup/internal/events"
 )
 
 // TestConsumerDumpGetType verifies the GetType() method of each ConsumerDump
@@ -33,12 +33,16 @@ func TestConsumerDumpGetType(t *testing.T) {
 }
 
 // TestDataConsumerPauseResumeRequiresTheWorker verifies that a Pause()/Resume()
-// whose request fails does not emit any observer event. Unlike a Consumer, a
-// DataConsumer Pause() records the state unconditionally, like the Node.js
-// implementation, so the state is checked separately below.
+// whose worker request fails returns the error and does not emit any observer
+// event nor change the paused state.
+//
+// Node.js awaits channel.request() and therefore rejects on failure; the Go SDK
+// must not swallow that error (it used to, and the paused state was recorded
+// anyway — the caller believed the DataConsumer was paused while the worker
+// kept sending).
 func TestDataConsumerPauseResumeRequiresTheWorker(t *testing.T) {
-	channel := lifecycleChannel()
-	dc := NewDataComsumer(
+	channel := lifecycleChannel() // its writer is closed, so requests fail
+	dc := NewDataConsumer(
 		DataConsumerInternal{dataConsumerId: "dc"},
 		&DataConsumerData{dataProducerId: "dp", typ: SCTPDataConsumerType},
 		channel,
@@ -52,31 +56,21 @@ func TestDataConsumerPauseResumeRequiresTheWorker(t *testing.T) {
 	dc.Observer().On("pause", func(DataConsumerObserverEvents) { observerPauses++ })
 	dc.Observer().On("resume", func(DataConsumerObserverEvents) { observerResumes++ })
 
-	// A DataConsumer Pause() always returns nil (the request result is not
-	// checked), so only the observer events can be verified here.
-	if err := dc.Pause(); err != nil {
-		t.Errorf("Pause() error = %v, want nil", err)
+	if err := dc.Pause(); err == nil {
+		t.Error("Pause() error = nil, want the channel error (request failed)")
+	}
+	if observerPauses != 0 {
+		t.Errorf("observer pause emitted %d times, want 0 (the request failed)", observerPauses)
+	}
+	if dc.Paused() {
+		t.Error("Paused() = true, want false (the failed Pause() must not change state)")
 	}
 
-	if observerPauses != 1 {
-		t.Errorf("observer pause emitted %d times, want 1", observerPauses)
+	if err := dc.Resume(); err == nil {
+		t.Error("Resume() error = nil, want the channel error (request failed)")
 	}
-
-	// A second pause must not emit a second event.
-	if err := dc.Pause(); err != nil {
-		t.Errorf("Pause() error = %v, want nil", err)
-	}
-
-	if observerPauses != 1 {
-		t.Errorf("observer pause emitted %d times after a second Pause(), want 1", observerPauses)
-	}
-
-	if err := dc.Resume(); err != nil {
-		t.Errorf("Resume() error = %v, want nil", err)
-	}
-
-	if observerResumes != 1 {
-		t.Errorf("observer resume emitted %d times, want 1", observerResumes)
+	if observerResumes != 0 {
+		t.Errorf("observer resume emitted %d times, want 0 (the request failed)", observerResumes)
 	}
 }
 

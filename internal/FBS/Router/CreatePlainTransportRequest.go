@@ -5,7 +5,7 @@ package Router
 import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	FBS__PlainTransport "mediasoupgo/internal/FBS/PlainTransport"
+	FBS__PlainTransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
 )
 
 type CreatePlainTransportRequestT struct {

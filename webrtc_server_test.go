@@ -1,9 +1,9 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	fbswebrtcserver "mediasoupgo/internal/FBS/WebRtcServer"
+	fbswebrtcserver "github.com/moyozi/mediasoup/internal/FBS/WebRtcServer"
 )
 
 // TestParseWebRtcServerDump verifies the WebRtcServer dump parsing, mirroring

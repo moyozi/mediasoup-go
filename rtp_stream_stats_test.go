@@ -1,10 +1,10 @@
-package mediasoupgo
+package mediasoup
 
 import (
 	"testing"
 
-	fbsrtpparameters "mediasoupgo/internal/FBS/RtpParameters"
-	fbsrtpstream "mediasoupgo/internal/FBS/RtpStream"
+	fbsrtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	fbsrtpstream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
 )
 
 // newBaseStats builds a FBS RtpStream.Stats wrapper holding the given

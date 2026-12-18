@@ -1,4 +1,4 @@
-package mediasoupgo
+package mediasoup
 
 type SctpCapabilities struct {
 	NumStreams NumSctpStreams `json:"numStreams"`

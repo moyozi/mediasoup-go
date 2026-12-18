@@ -1,4 +1,4 @@
-package mediasoupgo
+package mediasoup
 
 var supportedRtpCapabilities = RtpCapabilities{
 	Codecs: []*RtpCodecCapability{

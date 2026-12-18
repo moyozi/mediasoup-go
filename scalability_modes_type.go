@@ -1,4 +1,4 @@
-package mediasoupgo
+package mediasoup
 
 type ScalabilityMode struct {
 	SpatialLayers  int  `json:"spatialLayers"`
