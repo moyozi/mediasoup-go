@@ -1,6 +1,7 @@
 package h264
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -113,8 +114,14 @@ func TestParseSdpProfileLevelId(t *testing.T) {
 		shouldBeNil     bool
 	}{
 		{nil, ConstrainedBaseline, L3_1, false},
+		{map[string]interface{}{}, ConstrainedBaseline, L3_1, false},
 		{map[string]interface{}{"profile-level-id": "640c2a"}, ConstrainedHigh, L4_2, false},
+		{map[string]interface{}{"profile-level-id": ""}, ConstrainedBaseline, L3_1, false},
+		{map[string]interface{}{"profile-level-id": false}, ConstrainedBaseline, L3_1, false},
+		{map[string]interface{}{"profile-level-id": 0}, ConstrainedBaseline, L3_1, false},
 		{map[string]interface{}{"profile-level-id": "foobar"}, 0, 0, true},
+		{map[string]interface{}{"profile-level-id": 123}, 0, 0, true},
+		{map[string]interface{}{"profile-level-id": true}, 0, 0, true},
 	}
 
 	for _, test := range tests {
@@ -150,6 +157,9 @@ func TestIsSameProfile(t *testing.T) {
 		{map[string]interface{}{"profile-level-id": "42e01f"}, nil, true},
 		{map[string]interface{}{"profile-level-id": "42a01f"}, map[string]interface{}{"profile-level-id": "640c1f"}, false},
 		{map[string]interface{}{"profile-level-id": "42000a"}, map[string]interface{}{"profile-level-id": "64002a"}, false},
+		{nil, map[string]interface{}{"profile-level-id": "4d001f"}, false},
+		{map[string]interface{}{"profile-level-id": ""}, map[string]interface{}{"profile-level-id": "42e01f"}, true},
+		{map[string]interface{}{"profile-level-id": 123}, map[string]interface{}{}, false},
 	}
 
 	for _, test := range tests {
@@ -173,6 +183,9 @@ func TestIsSameProfileAndLevel(t *testing.T) {
 		{nil, map[string]interface{}{"profile-level-id": "4d001f"}, false},
 		{map[string]interface{}{"profile-level-id": "42a01f"}, map[string]interface{}{"profile-level-id": "640c1f"}, false},
 		{map[string]interface{}{"profile-level-id": "42000a"}, map[string]interface{}{"profile-level-id": "64002a"}, false},
+		{map[string]interface{}{"profile-level-id": ""}, map[string]interface{}{}, true},
+		{map[string]interface{}{"profile-level-id": ""}, map[string]interface{}{"profile-level-id": "640c1f"}, false},
+		{map[string]interface{}{"profile-level-id": 123}, map[string]interface{}{}, false},
 	}
 
 	for _, test := range tests {
@@ -191,9 +204,15 @@ func TestGenerateProfileLevelIdStringForAnswer(t *testing.T) {
 		shouldError  bool
 	}{
 		{nil, nil, "", false},
+		{map[string]interface{}{"profile-level-id": ""}, map[string]interface{}{"profile-level-id": ""}, "", false},
+		{map[string]interface{}{"profile-level-id": ""}, map[string]interface{}{"profile-level-id": "42e015"}, "42e015", false},
 		{map[string]interface{}{"profile-level-id": "42e015"}, map[string]interface{}{"profile-level-id": "42e01f"}, "42e015", false},
 		{map[string]interface{}{"profile-level-id": "42e01f"}, map[string]interface{}{"profile-level-id": "42e015"}, "42e015", false},
 		{map[string]interface{}{"profile-level-id": "42e01f", "level-asymmetry-allowed": "1"}, map[string]interface{}{"profile-level-id": "42e015", "level-asymmetry-allowed": "1"}, "42e01f", false},
+		{map[string]interface{}{"profile-level-id": "42e01f", "level-asymmetry-allowed": float64(1)}, map[string]interface{}{"profile-level-id": "42e015", "level-asymmetry-allowed": float64(1)}, "42e01f", false},
+		{map[string]interface{}{"profile-level-id": "42e01f", "level-asymmetry-allowed": true}, map[string]interface{}{"profile-level-id": "42e015", "level-asymmetry-allowed": true}, "42e01f", false},
+		{map[string]interface{}{"profile-level-id": "42e01f", "level-asymmetry-allowed": json.Number("1")}, map[string]interface{}{"profile-level-id": "42e015", "level-asymmetry-allowed": json.Number("1")}, "42e01f", false},
+		{map[string]interface{}{"profile-level-id": 123}, map[string]interface{}{"profile-level-id": "42e01f"}, "", true},
 	}
 
 	for _, test := range tests {
@@ -237,6 +256,36 @@ func TestSupportedLevel(t *testing.T) {
 		}
 		if result == nil || *result != *test.expected {
 			t.Errorf("SupportedLevel(%d, %d) = %v, want %v", test.pixelCount, test.fps, result, *test.expected)
+		}
+	}
+}
+
+func TestIsLevelAsymmetryAllowed(t *testing.T) {
+	tests := []struct {
+		value    interface{}
+		expected bool
+	}{
+		{nil, false},
+		{true, true},
+		{false, false},
+		{1, true},
+		{int64(1), true},
+		{uint64(1), true},
+		{float64(1), true},
+		{json.Number("1"), true},
+		{2, false},
+		{0, false},
+		{"1", true},
+		{"0", false},
+		{"true", false},
+	}
+
+	for _, test := range tests {
+		result := IsLevelAsymmetryAllowed(map[string]interface{}{
+			"level-asymmetry-allowed": test.value,
+		})
+		if result != test.expected {
+			t.Errorf("IsLevelAsymmetryAllowed(%v) = %v, want %v", test.value, result, test.expected)
 		}
 	}
 }

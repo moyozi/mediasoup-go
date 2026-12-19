@@ -1,8 +1,10 @@
 package h264
 
 import (
+	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
+	"math"
 	"strconv"
 )
 
@@ -133,18 +135,18 @@ func ParseProfileLevelId(str string) *ProfileLevelId {
 	case L1, L1_2, L1_3, L2, L2_1, L2_2, L3, L3_1, L3_2, L4, L4_1, L4_2, L5, L5_1, L5_2:
 		level = levelIdc
 	default:
-		log.Printf("parseProfileLevelId() | unrecognized level_idc [str:%s, level_idc:%d]", str, levelIdc)
+		slog.Debug("parseProfileLevelId() | unrecognized level_idc", "str", str, "level_idc", levelIdc)
 		return nil
 	}
 
 	for _, pattern := range ProfilePatterns {
 		if profileIdc == pattern.ProfileIdc && pattern.ProfileIop.IsMatch(profileIop) {
-			log.Printf("parseProfileLevelId() | result [str:%s, profile:%d, level:%d]", str, pattern.Profile, level)
+			slog.Debug("parseProfileLevelId() | result", "str", str, "profile", pattern.Profile, "level", level)
 			return &ProfileLevelId{Profile: pattern.Profile, Level: level}
 		}
 	}
 
-	log.Printf("parseProfileLevelId() | unrecognized profile_idc/profile_iop [str:%s, profile_idc:%d, profile_iop:%d]", str, profileIdc, profileIop)
+	slog.Debug("parseProfileLevelId() | unrecognized profile_idc/profile_iop", "str", str, "profile_idc", profileIdc, "profile_iop", profileIop)
 	return nil
 }
 
@@ -159,7 +161,7 @@ func ProfileLevelIdToString(profileLevelId ProfileLevelId) string {
 		case Main:
 			return "4d100b"
 		default:
-			log.Printf("profileLevelIdToString() | Level 1_b not allowed for profile %d", profileLevelId.Profile)
+			slog.Debug("profileLevelIdToString() | Level 1_b not allowed for profile", "profile", profileLevelId.Profile)
 			return ""
 		}
 	}
@@ -179,7 +181,7 @@ func ProfileLevelIdToString(profileLevelId ProfileLevelId) string {
 	case PredictiveHigh444:
 		profileIdcIopString = "f400"
 	default:
-		log.Printf("profileLevelIdToString() | unrecognized profile %d", profileLevelId.Profile)
+		slog.Debug("profileLevelIdToString() | unrecognized profile", "profile", profileLevelId.Profile)
 		return ""
 	}
 
@@ -207,7 +209,7 @@ func ProfileToString(profile Profile) string {
 	case PredictiveHigh444:
 		return "PredictiveHigh444"
 	default:
-		log.Printf("profileToString() | unrecognized profile %d", profile)
+		slog.Debug("profileToString() | unrecognized profile", "profile", profile)
 		return ""
 	}
 }
@@ -250,17 +252,22 @@ func LevelToString(level Level) string {
 	case L5_2:
 		return "5.2"
 	default:
-		log.Printf("levelToString() | unrecognized level %d", level)
+		slog.Debug("levelToString() | unrecognized level", "level", level)
 		return ""
 	}
 }
 
 // ParseSdpProfileLevelId parses profile-level-id from SDP parameters
 func ParseSdpProfileLevelId(params map[string]interface{}) *ProfileLevelId {
-	if profileLevelId, ok := params["profile-level-id"].(string); ok {
-		return ParseProfileLevelId(profileLevelId)
+	profileLevelId := params["profile-level-id"]
+	if !isTruthy(profileLevelId) {
+		return &DefaultProfileLevelId
 	}
-	return &DefaultProfileLevelId
+	if str, ok := profileLevelId.(string); ok {
+		return ParseProfileLevelId(str)
+	}
+	// 与 JS 原版一致：存在但类型不是 string 的 truthy 值无法解析。
+	return nil
 }
 
 // IsSameProfile checks if two sets of parameters have the same H.264 profile
@@ -281,8 +288,9 @@ func IsSameProfileAndLevel(params1, params2 map[string]interface{}) bool {
 
 // GenerateProfileLevelIdStringForAnswer generates profile-level-id for SDP answer
 func GenerateProfileLevelIdStringForAnswer(localSupportedParams, remoteOfferedParams map[string]interface{}) (string, error) {
-	if localSupportedParams["profile-level-id"] == nil && remoteOfferedParams["profile-level-id"] == nil {
-		log.Println("generateProfileLevelIdStringForAnswer() | profile-level-id missing in local and remote params")
+	if !isTruthy(localSupportedParams["profile-level-id"]) &&
+		!isTruthy(remoteOfferedParams["profile-level-id"]) {
+		slog.Debug("generateProfileLevelIdStringForAnswer() | profile-level-id missing in local and remote params")
 		return "", nil
 	}
 
@@ -309,7 +317,7 @@ func GenerateProfileLevelIdStringForAnswer(localSupportedParams, remoteOfferedPa
 		answerLevel = localLevel
 	}
 
-	log.Printf("generateProfileLevelIdStringForAnswer() | result [profile:%d, level:%d]", localProfileLevelId.Profile, answerLevel)
+	slog.Debug("generateProfileLevelIdStringForAnswer() | result", "profile", localProfileLevelId.Profile, "level", answerLevel)
 	return ProfileLevelIdToString(ProfileLevelId{localProfileLevelId.Profile, answerLevel}), nil
 }
 
@@ -321,12 +329,12 @@ func SupportedLevel(maxFramePixelCount, maxFps int) *Level {
 		constraint := LevelConstraints[i]
 		if constraint.MaxMacroblockFrameSize*PixelsPerMacroblock <= maxFramePixelCount &&
 			constraint.MaxMacroblocksPerSecond <= maxFps*constraint.MaxMacroblockFrameSize {
-			log.Printf("supportedLevel() | result [max_frame_pixel_count:%d, max_fps:%d, level:%d]", maxFramePixelCount, maxFps, constraint.Level)
+			slog.Debug("supportedLevel() | result", "max_frame_pixel_count", maxFramePixelCount, "max_fps", maxFps, "level", constraint.Level)
 			return &constraint.Level
 		}
 	}
 
-	log.Printf("supportedLevel() | no level supported [max_frame_pixel_count:%d, max_fps:%d]", maxFramePixelCount, maxFps)
+	slog.Debug("supportedLevel() | no level supported", "max_frame_pixel_count", maxFramePixelCount, "max_fps", maxFps)
 	return nil
 }
 
@@ -370,15 +378,76 @@ func MinLevel(a, b Level) Level {
 
 // IsLevelAsymmetryAllowed checks if level asymmetry is allowed
 func IsLevelAsymmetryAllowed(params map[string]interface{}) bool {
-	if val, ok := params["level-asymmetry-allowed"]; ok {
-		switch v := val.(type) {
-		case bool:
-			return v
-		case int:
-			return v == 1
-		case string:
-			return v == "1"
-		}
+	val, ok := params["level-asymmetry-allowed"]
+	if !ok {
+		return false
 	}
-	return false
+	switch v := val.(type) {
+	case bool:
+		return v
+	case string:
+		return v == "1"
+	default:
+		n, ok := jsNumber(v)
+		return ok && n == 1
+	}
+}
+
+// jsNumber 把 Go 的各类数值（包括 JSON 解码得到的 float64/json.Number）
+// 视为 JS 的 number。
+func jsNumber(value interface{}) (float64, bool) {
+	switch v := value.(type) {
+	case int:
+		return float64(v), true
+	case int8:
+		return float64(v), true
+	case int16:
+		return float64(v), true
+	case int32:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case uint:
+		return float64(v), true
+	case uint8:
+		return float64(v), true
+	case uint16:
+		return float64(v), true
+	case uint32:
+		return float64(v), true
+	case uint64:
+		return float64(v), true
+	case uintptr:
+		return float64(v), true
+	case float32:
+		return float64(v), true
+	case float64:
+		return v, true
+	case json.Number:
+		f, err := v.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+// isTruthy 模拟 JS 的真值判断，用于对齐原版
+// parseSdpProfileLevelId()/generateProfileLevelIdStringForAnswer() 中
+// 对 profile-level-id 的 `if (value)` 检查。
+func isTruthy(value interface{}) bool {
+	if n, ok := jsNumber(value); ok {
+		return n != 0 && !math.IsNaN(n)
+	}
+	switch v := value.(type) {
+	case nil:
+		return false
+	case bool:
+		return v
+	case string:
+		return v != ""
+	case json.Number:
+		return v != ""
+	default:
+		return true
+	}
 }
