@@ -3,6 +3,7 @@ package mediasoup
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	dataconsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
 	"github.com/moyozi/mediasoup/internal/FBS/Notification"
@@ -31,11 +32,14 @@ type dataConsumerImpl struct {
 	channel *Channel
 	data    *DataConsumerData
 
+	// closed 用原子变量：关闭路径需要 CAS 保证只执行一次，
+	// 且与其它状态字段彼此独立。
+	closed atomic.Bool
+
 	// stateMu 保护下面的可变状态（与 Consumer/Producer 同一类问题）：
-	// worker 通知线程改 paused/dataProducerPaused/closed/subchannels，
+	// worker 通知线程改 paused/dataProducerPaused/subchannels，
 	// 任意 goroutine 通过 getter 读。官方 JS 单线程无需锁，Go 必须加。
 	stateMu            sync.RWMutex
-	closed             bool
 	paused             bool
 	dataProducerPaused bool
 	subchannels        []uint16
@@ -60,7 +64,7 @@ func NewDataComsumer(internal DataConsumerInternal, data *DataConsumerData, c *C
 		DataConsumerInternal: internal,
 		channel:              c,
 		data:                 data,
-		closed:               false,
+		closed:               atomic.Bool{},
 		paused:               paused,
 		dataProducerPaused:   dataProducerPaused,
 		subchannels:          subchannels,
@@ -85,10 +89,7 @@ func (d *dataConsumerImpl) DataProducerID() (_ string) {
 
 // Whether the DataConsumer is closed
 func (d *dataConsumerImpl) Closed() (_ bool) {
-	d.stateMu.RLock()
-	defer d.stateMu.RUnlock()
-
-	return d.closed
+	return d.closed.Load()
 }
 
 // DataConsumer type
@@ -165,15 +166,7 @@ func (d *dataConsumerImpl) Observer() (_ DataConsumerObserver) {
 // Close the DataConsumer
 // markClosed 以原子方式把 closed 从 false 置为 true。
 func (d *dataConsumerImpl) markClosed() bool {
-	d.stateMu.Lock()
-	defer d.stateMu.Unlock()
-
-	if d.closed {
-		return false
-	}
-	d.closed = true
-
-	return true
+	return d.closed.CompareAndSwap(false, true)
 }
 
 func (d *dataConsumerImpl) Close() {

@@ -3,6 +3,7 @@ package mediasoup
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	dataproducer "github.com/moyozi/mediasoup/internal/FBS/DataProducer"
 	"github.com/moyozi/mediasoup/internal/FBS/Notification"
@@ -28,11 +29,12 @@ type dataProducerImpl struct {
 	data    *DataProducerData
 	channel *Channel
 
-	// stateMu 保护下面的可变状态（与 Consumer/Producer 同一类问题）：
-	// worker 通知线程改 closed，任意 goroutine 通过 getter 读。
+	// closed/paused 是彼此独立的单字段状态，用原子变量即可。
+	closed atomic.Bool
+	paused atomic.Bool
+
+	// stateMu 保护 appData。
 	stateMu  sync.RWMutex
-	closed   bool
-	paused   bool
 	appData  AppData
 	observer events.EventEmmiter[DataProducerObserverEvents]
 	events.EventEmmiter[DataProducerEvents]
@@ -43,12 +45,12 @@ func NewDataProducer(internal DataProducerInternal, data *DataProducerData, c *C
 		DataProducerInternal: internal,
 		data:                 data,
 		channel:              c,
-		closed:               false,
-		paused:               paused,
+		closed:               atomic.Bool{},
 		appData:              appData,
 		observer:             events.New[DataProducerObserverEvents](),
 		EventEmmiter:         events.New[DataProducerEvents](),
 	}
+	d.paused.Store(paused)
 	d.handleWorkerNotifications()
 	d.handleListenerError()
 	return d
@@ -61,10 +63,7 @@ func (d *dataProducerImpl) ID() (_ string) {
 
 // Whether the DataProducer is closed
 func (d *dataProducerImpl) Closed() (_ bool) {
-	d.stateMu.RLock()
-	defer d.stateMu.RUnlock()
-
-	return d.closed
+	return d.closed.Load()
 }
 
 // DataProducer type
@@ -89,10 +88,7 @@ func (d *dataProducerImpl) Protocol() (_ string) {
 
 // Whether the DataProducer is paused
 func (d *dataProducerImpl) Paused() (_ bool) {
-	d.stateMu.RLock()
-	defer d.stateMu.RUnlock()
-
-	return d.paused
+	return d.paused.Load()
 }
 
 // App custom data
@@ -118,15 +114,7 @@ func (d *dataProducerImpl) Observer() (_ DataProducerObserver) {
 // Close the DataProducer
 // markClosed 以原子方式把 closed 从 false 置为 true。
 func (d *dataProducerImpl) markClosed() bool {
-	d.stateMu.Lock()
-	defer d.stateMu.Unlock()
-
-	if d.closed {
-		return false
-	}
-	d.closed = true
-
-	return true
+	return d.closed.CompareAndSwap(false, true)
 }
 
 func (d *dataProducerImpl) Close() {
@@ -219,12 +207,7 @@ func (d *dataProducerImpl) Pause() (_ error) {
 		return err
 	}
 
-	d.stateMu.Lock()
-	wasPaused := d.paused
-	d.paused = true
-	d.stateMu.Unlock()
-
-	if !wasPaused {
+	if !d.paused.Swap(true) {
 		d.observer.Emit("pause", DataProducerObserverEvents{Pause: struct{}{}})
 	}
 	return nil
@@ -236,12 +219,7 @@ func (d *dataProducerImpl) Resume() (_ error) {
 		return err
 	}
 
-	d.stateMu.Lock()
-	wasPaused := d.paused
-	d.paused = false
-	d.stateMu.Unlock()
-
-	if wasPaused {
+	if d.paused.Swap(false) {
 		d.observer.Emit("resume", DataProducerObserverEvents{Resume: struct{}{}})
 	}
 	return nil

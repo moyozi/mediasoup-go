@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	consumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
 	"github.com/moyozi/mediasoup/internal/FBS/Notification"
@@ -32,19 +33,21 @@ type consumerImpl struct {
 	data    *ConsumerData
 	channel *Channel
 
+	// closed 用原子变量：关闭路径需要 CAS 保证只执行一次，
+	// 且与其它状态字段彼此独立。
+	closed atomic.Bool
+
 	// stateMu 保护下面这些可变状态。
 	//
 	// 它们被两条路径并发访问：
 	//   - 写：worker 通知线程（CONSUMER_SCORE 改 score、CONSUMER_LAYERS_CHANGE
-	//     改 currentLayers、PRODUCER_PAUSE/RESUME 改 producerPaused、
-	//     PRODUCER_CLOSE 改 closed），以及调用方的 Pause()/Resume()/
-	//     SetPriority() 等；
-	//   - 读：任意 goroutine 调 Score()/CurrentLayers()/Paused()/Closed() 等。
+	//     改 currentLayers、PRODUCER_PAUSE/RESUME 改 producerPaused），
+	//     以及调用方的 Pause()/Resume()/SetPriority() 等；
+	//   - 读：任意 goroutine 调 Score()/CurrentLayers()/Paused() 等。
 	//
 	// 官方 JS 是单线程所以不需要锁，Go 里必须加，否则 -race 会报 DATA RACE
 	// （已用 zz 探针复现）。
 	stateMu         sync.RWMutex
-	closed          bool
 	paused          bool
 	producerPaused  bool
 	priority        byte
@@ -61,7 +64,7 @@ func NewConsumer(internal ConsumerInternal, data *ConsumerData, channel *Channel
 		ConsumerInternal: internal,
 		data:             data,
 		channel:          channel,
-		closed:           false,
+		closed:           atomic.Bool{},
 		paused:           paused,
 		producerPaused:   producerPaused,
 		priority:         1,
@@ -89,10 +92,7 @@ func (c *consumerImpl) ProducerID() string {
 
 // Whether the Consumer is closed
 func (c *consumerImpl) Closed() bool {
-	c.stateMu.RLock()
-	defer c.stateMu.RUnlock()
-
-	return c.closed
+	return c.closed.Load()
 }
 
 // Media kind
@@ -200,15 +200,7 @@ func (c *consumerImpl) Observer() ConsumerObserver {
 // markClosed 以原子方式把 closed 从 false 置为 true。
 // 返回 true 表示本次调用是"第一次"关闭，调用方应当继续走关闭流程。
 func (c *consumerImpl) markClosed() bool {
-	c.stateMu.Lock()
-	defer c.stateMu.Unlock()
-
-	if c.closed {
-		return false
-	}
-	c.closed = true
-
-	return true
+	return c.closed.CompareAndSwap(false, true)
 }
 
 func (c *consumerImpl) Close() {

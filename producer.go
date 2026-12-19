@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/moyozi/mediasoup/internal/FBS/Notification"
 	producer "github.com/moyozi/mediasoup/internal/FBS/Producer"
@@ -30,14 +31,15 @@ type producerImpl struct {
 
 	data *ProducerData
 
-	// stateMu 保护下面的可变状态。
-	//
-	// 写：worker 通知线程（PRODUCER_SCORE 改 score）、调用方 Pause()/Resume()
-	// 与 Close()；读：任意 goroutine 的 Paused()/Closed()/Score()。
+	// closed/paused 是彼此独立的单字段状态，用原子变量即可。
+	closed atomic.Bool
+	paused atomic.Bool
+
+	// stateMu 保护 score 和 appData。
+	// 写：worker 通知线程（PRODUCER_SCORE 改 score）、调用方 SetAppData()；
+	// 读：任意 goroutine 的 Score()/AppData()。
 	// 官方 JS 单线程不需要锁，Go 必须加，否则 -race 报 DATA RACE。
 	stateMu  sync.RWMutex
-	closed   bool
-	paused   bool
 	appData  ProducerAppData
 	score    []*ProducerScore
 	observer ProducerObserver
@@ -49,13 +51,13 @@ func NewProducer(internal ProducerInternal, data *ProducerData, channel *Channel
 		ProducerInternal: internal,
 		channel:          channel,
 		data:             data,
-		closed:           false,
-		paused:           paused,
+		closed:           atomic.Bool{},
 		appData:          appData,
 		score:            []*ProducerScore{},
 		observer:         events.New[ProducerObserverEvents](),
 		EventEmmiter:     events.New[ProducerEvents](),
 	}
+	impl.paused.Store(paused)
 	impl.handleWorkerNotifications()
 	impl.handleListenerError()
 	return impl
@@ -68,10 +70,7 @@ func (p *producerImpl) ID() string {
 
 // Whether the Producer is closed
 func (p *producerImpl) Closed() bool {
-	p.stateMu.RLock()
-	defer p.stateMu.RUnlock()
-
-	return p.closed
+	return p.closed.Load()
 }
 
 // Media kind
@@ -96,10 +95,7 @@ func (p *producerImpl) ConsumableRTPParameters() RtpParameters {
 
 // Whether the Producer is paused
 func (p *producerImpl) Paused() bool {
-	p.stateMu.RLock()
-	defer p.stateMu.RUnlock()
-
-	return p.paused
+	return p.paused.Load()
 }
 
 // Producer score list
@@ -134,15 +130,7 @@ func (p *producerImpl) Observer() ProducerObserver {
 // markClosed 以原子方式把 closed 从 false 置为 true。
 // 返回 true 表示本次是"第一次"关闭，调用方应继续走关闭流程。
 func (p *producerImpl) markClosed() bool {
-	p.stateMu.Lock()
-	defer p.stateMu.Unlock()
-
-	if p.closed {
-		return false
-	}
-	p.closed = true
-
-	return true
+	return p.closed.CompareAndSwap(false, true)
 }
 
 func (p *producerImpl) Close() {
@@ -216,12 +204,7 @@ func (p *producerImpl) Pause() error {
 	if err != nil {
 		return err
 	}
-	p.stateMu.Lock()
-	wasPaused := p.paused
-	p.paused = true
-	p.stateMu.Unlock()
-
-	if !wasPaused {
+	if !p.paused.Swap(true) {
 		p.observer.Emit("pause", ProducerObserverEvents{Pause: struct{}{}})
 	}
 	return nil
@@ -233,12 +216,7 @@ func (p *producerImpl) Resume() error {
 	if err != nil {
 		return err
 	}
-	p.stateMu.Lock()
-	wasPaused := p.paused
-	p.paused = false
-	p.stateMu.Unlock()
-
-	if wasPaused {
+	if p.paused.Swap(false) {
 		p.observer.Emit("resume", ProducerObserverEvents{Resume: struct{}{}})
 	}
 	return nil
