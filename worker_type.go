@@ -58,6 +58,7 @@ type WorkerSettings struct {
 	DTLSPrivateKeyFile   *string
 	LibwebrtcFieldTrials *string
 	AppData              WorkerAppData
+	Metrics              MetricsHooks
 }
 
 type WorkerResourceUsage struct {

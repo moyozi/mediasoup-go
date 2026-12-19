@@ -63,21 +63,51 @@ type Channel struct {
 	spawnOnce      sync.Once
 	sentsMutex     sync.RWMutex
 	sents          map[uint32]*sent
+	metrics        MetricsHooks
 	events.EventEmmiter[*Notification.NotificationT]
 }
 
-func NewChannel(producerWriter, consumerReader *os.File) (*Channel, chan struct{}) {
+func NewChannel(producerWriter, consumerReader *os.File, hooks ...MetricsHooks) (*Channel, chan struct{}) {
 	spawnDone := make(chan struct{})
+	var metrics MetricsHooks
+	if len(hooks) > 0 {
+		metrics = hooks[0]
+	}
 	c := &Channel{
 		producerSocket: producerWriter,
 		consumerSocket: consumerReader,
 		r:              bufio.NewReader(consumerReader),
 		spawnDone:      spawnDone,
 		sents:          make(map[uint32]*sent),
+		metrics:        metrics,
 		EventEmmiter:   events.New[*Notification.NotificationT](),
 	}
 	go c.readLoop()
 	return c, spawnDone
+}
+
+func (c *Channel) recordRPCRequest(metric RPCRequestMetric) {
+	if fn := c.metrics.OnRPCRequest; fn != nil {
+		fn(metric)
+	}
+}
+
+func (c *Channel) recordNotify(metric RPCNotifyMetric) {
+	if fn := c.metrics.OnNotify; fn != nil {
+		fn(metric)
+	}
+}
+
+func (c *Channel) recordMessage(metric ChannelMessageMetric) {
+	if fn := c.metrics.OnMessage; fn != nil {
+		fn(metric)
+	}
+}
+
+func (c *Channel) recordWorkerEvent(metric WorkerMetricEvent) {
+	if fn := c.metrics.OnWorkerEvent; fn != nil {
+		fn(metric)
+	}
 }
 
 func (c *Channel) SetPid(pid int) {
@@ -115,7 +145,16 @@ func (c *Channel) Notify(
 	event Notification.Event,
 	body *Notification.BodyT,
 	handleId string,
-) error {
+) (retErr error) {
+	startedAt := time.Now()
+	defer func() {
+		c.recordNotify(RPCNotifyMetric{
+			Event:    event.String(),
+			Duration: time.Since(startedAt),
+			Err:      retErr,
+		})
+	}()
+
 	m := &fbsMessage.MessageT{
 		Data: &fbsMessage.BodyT{
 			Type: fbsMessage.BodyNotification,
@@ -148,7 +187,18 @@ func (c *Channel) Request(
 	method Request.Method,
 	body *Request.BodyT,
 	handleId string,
-) (*Response.ResponseT, error) {
+) (_ *Response.ResponseT, retErr error) {
+	startedAt := time.Now()
+	timedOut := false
+	defer func() {
+		c.recordRPCRequest(RPCRequestMetric{
+			Method:   requestMethodName(method),
+			Duration: time.Since(startedAt),
+			Err:      retErr,
+			TimedOut: timedOut,
+		})
+	}()
+
 	id := c.nextId.Add(1)
 	if id == 0 {
 		// Skip the reserved 0 id after uint32 wraparound.
@@ -196,13 +246,23 @@ func (c *Channel) Request(
 		return nil, errors.New(resp.Reason)
 
 	case <-timer.C:
+		timedOut = true
 		return nil, fmt.Errorf("request timeout [method:%d, handlerId:%s]", method, handleId)
 	}
 }
 
+func requestMethodName(method Request.Method) string {
+	if name, ok := Request.EnumNamesMethod[method]; ok {
+		return name
+	}
+	return fmt.Sprintf("METHOD_%d", method)
+}
+
 func (c *Channel) readLoop() error {
 	defer func() {
-		slog.Info("readLoop end")
+		if !c.closed.Load() {
+			slog.Info("readLoop end")
+		}
 		c.Close()
 	}()
 	for {
@@ -211,7 +271,9 @@ func (c *Channel) readLoop() error {
 		}
 		l, err := c.r.Peek(4)
 		if err != nil {
-			slog.Error("peek error", "error", err)
+			if !c.closed.Load() {
+				slog.Error("peek error", "error", err)
+			}
 			return err
 		}
 		length := byteOrder.Uint32(l)
@@ -227,12 +289,26 @@ func (c *Channel) readLoop() error {
 		msgT := msg.UnPack()
 		switch msgT.Data.Type {
 		case fbsMessage.BodyLog:
-			c.processLog(c.pid, msgT.Data.Value.(*Log.LogT))
+			logT := msgT.Data.Value.(*Log.LogT)
+			event := ""
+			if len(logT.Data) > 0 {
+				event = string(logT.Data[0])
+			}
+			c.recordMessage(ChannelMessageMetric{Kind: "log", Event: event, Size: len(data)})
+			c.processLog(c.pid, logT)
 		case fbsMessage.BodyNotification:
-			c.processNotification(msgT.Data.Value.(*Notification.NotificationT))
+			notification := msgT.Data.Value.(*Notification.NotificationT)
+			c.recordMessage(ChannelMessageMetric{
+				Kind:  "notification",
+				Event: notification.Event.String(),
+				Size:  len(data),
+			})
+			c.processNotification(notification)
 		case fbsMessage.BodyResponse:
+			c.recordMessage(ChannelMessageMetric{Kind: "response", Size: len(data)})
 			c.processRespone(msgT.Data.Value.(*Response.ResponseT))
 		default:
+			c.recordMessage(ChannelMessageMetric{Kind: "unknown", Size: len(data)})
 			slog.Debug("unknow message")
 		}
 	}

@@ -550,7 +550,7 @@ func (r *routerImpl) CreateWebRtcTransport(
 			transportId:    transportId,
 		},
 		r.channel,
-		TransportAppData(r.appData),
+		TransportAppData(options.AppData),
 		r.currentRtpCapabilities,
 		r.getProducerById,
 		r.getDataProducerById,
@@ -789,7 +789,7 @@ func (r *routerImpl) CreatePlainTransport(options *PlainTransportOptions) (Plain
 		)
 	}
 
-	p := NewPlainTransport(plainTransportData, TransportInternal{RouterInternal: r.RouterInternal, transportId: id}, r.channel, TransportAppData(r.appData),
+	p := NewPlainTransport(plainTransportData, TransportInternal{RouterInternal: r.RouterInternal, transportId: id}, r.channel, TransportAppData(options.AppData),
 		r.currentRtpCapabilities,
 		r.getProducerById,
 		r.getDataProducerById,
@@ -872,7 +872,7 @@ func (r *routerImpl) CreatePipeTransport(options *PipeTransportOptions) (PipeTra
 	resp2 := resp.Body.Value.(*fbspipetransport.DumpResponseT)
 	p := NewPipeTransport(
 		ToPipeTransportData(resp2),
-		TransportInternal{RouterInternal: r.RouterInternal, transportId: transportId}, r.channel, TransportAppData(r.appData),
+		TransportInternal{RouterInternal: r.RouterInternal, transportId: transportId}, r.channel, TransportAppData(options.AppData),
 		r.currentRtpCapabilities,
 		r.getProducerById,
 		r.getDataProducerById,
@@ -948,7 +948,7 @@ func (r *routerImpl) CreateDirectTransport(
 	}
 	p := NewDirectTransport(&DirectTransportData{
 		sctpParameters: sctpParameters,
-	}, TransportInternal{RouterInternal: r.RouterInternal, transportId: id}, r.channel, TransportAppData(r.appData),
+	}, TransportInternal{RouterInternal: r.RouterInternal, transportId: id}, r.channel, TransportAppData(options.AppData),
 		r.currentRtpCapabilities,
 		r.getProducerById,
 		r.getDataProducerById,
@@ -1399,7 +1399,7 @@ func (r *routerImpl) CreateActiveSpeakerObserver(
 	aso := NewActiveSpeakerObserver(
 		RtpObserverInternal{RouterInternal: r.RouterInternal, rtpObserverId: id},
 		r.channel,
-		RtpObserverAppData(r.appData),
+		RtpObserverAppData(options.AppData),
 		r.getProducerById,
 	)
 	r.setRtpObserver(id, aso)
@@ -1468,7 +1468,7 @@ func (r *routerImpl) CreateAudioLevelObserver(
 	alo := NewAudioLevelObserver(
 		RtpObserverInternal{RouterInternal: r.RouterInternal, rtpObserverId: id},
 		r.channel,
-		RtpObserverAppData(r.appData),
+		RtpObserverAppData(options.AppData),
 		r.getProducerById,
 	)
 	r.setRtpObserver(id, alo)

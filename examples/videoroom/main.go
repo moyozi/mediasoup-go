@@ -15,12 +15,16 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/moyozi/mediasoup"
+	monitor "github.com/moyozi/mediasoup/examples/internal/monitor"
 )
 
 var (
 	hubMu   sync.RWMutex
 	roomHub = map[string]*Room{}
 	connHub = map[string]*ParticipantConnection{}
+
+	// workerMetrics collects SDK instrumentation for /metrics.
+	workerMetrics = monitor.New()
 )
 
 func getRoom(id string) (*Room, bool) {
@@ -1132,6 +1136,7 @@ func newWorker() mediasoup.Worker {
 	return mediasoup.NewWorker(&mediasoup.WorkerSettings{
 		LogLevel: new(mediasoup.Debug),
 		LogTags:  mediasoup.DefaultLogTags(),
+		Metrics:  workerMetrics.Hooks(),
 	})
 }
 
@@ -1179,6 +1184,22 @@ func main() {
 			"rooms":  roomHubCount(),
 			"conns":  connHubCount(),
 		})
+	})
+	// Prometheus-compatible monitoring endpoint.
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		if err := workerMetrics.WritePrometheus(w); err != nil {
+			slog.Error("write metrics", "error", err)
+			return
+		}
+		_, _ = fmt.Fprintf(w,
+			"# HELP mediasoup_videoroom_rooms Current number of rooms.\n"+
+				"# TYPE mediasoup_videoroom_rooms gauge\n"+
+				"mediasoup_videoroom_rooms %d\n"+
+				"# HELP mediasoup_videoroom_connections Current number of websocket connections.\n"+
+				"# TYPE mediasoup_videoroom_connections gauge\n"+
+				"mediasoup_videoroom_connections %d\n",
+			roomHubCount(), connHubCount())
 	})
 
 	addr := os.Getenv("ADDR")

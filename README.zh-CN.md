@@ -44,6 +44,7 @@ Consumer、DataProducer、DataConsumer 与 RTP Observer 等对象。
 | **Router 间转发** | 同一 worker 内或跨 worker 的 `PipeToRouter` |
 | **协商能力** | ORTC 编解码协商、RTP 能力匹配、H264 profile 处理 |
 | **事件与扩展** | `On` / `Once`、worker/transport/producer/consumer 通知、RTP 流统计与 dump 解析 |
+| **监控埋点** | `WorkerSettings.Metrics` 暴露 RPC 耗时/错误/超时、通知、收包和 worker 生命周期回调；提供 Prometheus / OpenTelemetry 集成示例 |
 
 ---
 
@@ -112,11 +113,59 @@ func main() {
 }
 ```
 
-在仓库根目录运行内置示例：
+在仓库根目录运行内置功能演示（同时作为自检，覆盖 Worker/Router、WebRtcServer、四种 Transport、Producer/Consumer、SCTP 数据通道、PipeToRouter、RTP Observer、事件和级联关闭）：
 
 ```bash
 MEDIASOUP_WORKER_BIN=/path/to/mediasoup-worker go run ./examples
 ```
+
+### 监控埋点
+
+SDK 提供无外部依赖的 `MetricsHooks`，通过 `WorkerSettings.Metrics` 接入：
+
+```go
+w := mediasoup.NewWorker(&mediasoup.WorkerSettings{
+	Metrics: mediasoup.MetricsHooks{
+		OnRPCRequest: func(m mediasoup.RPCRequestMetric) {
+			// m.Method, m.Duration, m.Err, m.TimedOut
+		},
+		OnNotify: func(m mediasoup.RPCNotifyMetric) {},
+		OnMessage: func(m mediasoup.ChannelMessageMetric) {},
+		OnWorkerEvent: func(m mediasoup.WorkerMetricEvent) {
+			// started / start_failed / died / closed
+		},
+	},
+})
+```
+
+`examples/videoroom` 已内置 Prometheus 文本格式的 `GET /metrics` 端点，包含
+`mediasoup_sdk_worker_*` 指标以及房间数、连接数 gauge；`examples/main.go` 也会在
+运行结束时断言并打印埋点汇总。
+
+仓库还提供两个独立的集成示例模块，避免把监控客户端依赖带进 SDK 本体：
+
+**Prometheus（`client_golang`）**
+
+```bash
+cd examples/prometheus
+MEDIASOUP_WORKER_BIN=/path/to/mediasoup-worker go run .
+# 另一个终端
+curl http://localhost:9090/metrics   # 可用 ADDR=:9090 修改监听地址
+```
+
+使用 `prometheus.NewCounterVec`/`HistogramVec`/`Gauge` 实现 `mediasoup.MetricsHooks`，
+通过 `promhttp.HandlerFor` 暴露 `/metrics` 和 `/health`。
+
+**OpenTelemetry（OTel SDK Metrics）**
+
+```bash
+cd examples/otel
+MEDIASOUP_WORKER_BIN=/path/to/mediasoup-worker go run .
+```
+
+使用 OTel `MeterProvider` + `Int64Counter` / `Float64Histogram` / `Int64ObservableGauge`
+实现 `MetricsHooks`，默认用 `stdoutmetric` 导出，便于直接看到 `mediasoup.worker.*`
+指标；生产环境可替换为 OTLP 或 Prometheus exporter。
 
 ---
 
@@ -207,7 +256,9 @@ bun run browser --base http://localhost:3001
 .
 ├── *.go                          # Go SDK 主体
 ├── internal/                     # FlatBuffers 生成代码、事件、H264、并发 map 等
-├── examples/main.go              # 最小启动示例
+├── examples/main.go              # 可自检的功能演示示例
+├── examples/prometheus/          # Prometheus client_golang 集成示例（独立 module）
+├── examples/otel/                # OpenTelemetry Metrics 集成示例（独立 module）
 ├── examples/videoroom/           # 多人房间 Go 后端（WebSocket）
 └── examples-frontend/videoroom/  # 浏览器前端示例（Bun + mediasoup-client）
 ```

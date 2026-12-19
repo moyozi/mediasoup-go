@@ -44,6 +44,7 @@ control plane.
 | **Router-to-Router** | `PipeToRouter` within a worker or across workers |
 | **Negotiation** | ORTC codec negotiation, RTP capabilities matching, H264 profile handling |
 | **Events** | `On` / `Once`, worker/transport/producer/consumer notifications, RTP stream stats, dump parsing |
+| **Instrumentation** | `WorkerSettings.Metrics` exposes RPC latency/errors/timeouts, notifications, received frames and worker lifecycle callbacks; includes Prometheus and OpenTelemetry integration examples |
 
 ---
 
@@ -112,11 +113,61 @@ func main() {
 }
 ```
 
-Run the included example from the repository root:
+Run the included feature-tour example from the repository root. It exercises Worker/Router setup, WebRtcServer, all four transport types, Producer/Consumer, SCTP data channels, PipeToRouter, RTP observers, events, and cascading close:
 
 ```bash
 MEDIASOUP_WORKER_BIN=/path/to/mediasoup-worker go run ./examples
 ```
+
+### Monitoring instrumentation
+
+The SDK ships dependency-free `MetricsHooks`, configured through `WorkerSettings.Metrics`:
+
+```go
+w := mediasoup.NewWorker(&mediasoup.WorkerSettings{
+	Metrics: mediasoup.MetricsHooks{
+		OnRPCRequest: func(m mediasoup.RPCRequestMetric) {
+			// m.Method, m.Duration, m.Err, m.TimedOut
+		},
+		OnNotify: func(m mediasoup.RPCNotifyMetric) {},
+		OnMessage: func(m mediasoup.ChannelMessageMetric) {},
+		OnWorkerEvent: func(m mediasoup.WorkerMetricEvent) {
+			// started / start_failed / died / closed
+		},
+	},
+})
+```
+
+`examples/videoroom` exposes a Prometheus text `GET /metrics` endpoint with the
+`mediasoup_sdk_worker_*` series plus room/connection gauges. `examples/main.go`
+also asserts and prints a metrics summary when the feature tour completes.
+
+Two standalone integration example modules are included so monitoring client
+dependencies never leak into the SDK module:
+
+**Prometheus (`client_golang`)**
+
+```bash
+cd examples/prometheus
+MEDIASOUP_WORKER_BIN=/path/to/mediasoup-worker go run .
+# in another terminal
+curl http://localhost:9090/metrics   # override the listen address with ADDR=:9090
+```
+
+It implements `mediasoup.MetricsHooks` with `prometheus.NewCounterVec` /
+`HistogramVec` / `Gauge` and serves `/metrics` and `/health` using `promhttp.HandlerFor`.
+
+**OpenTelemetry (OTel SDK Metrics)**
+
+```bash
+cd examples/otel
+MEDIASOUP_WORKER_BIN=/path/to/mediasoup-worker go run .
+```
+
+It implements `MetricsHooks` with an OTel `MeterProvider`, `Int64Counter`,
+`Float64Histogram` and `Int64ObservableGauge`. The example uses `stdoutmetric`
+so the `mediasoup.worker.*` metrics are visible immediately; swap in an OTLP or
+Prometheus exporter for production.
 
 ---
 
@@ -208,7 +259,9 @@ AudioLevel, and ActiveSpeaker rendering in a real Chrome browser.
 .
 ├── *.go                          # Go SDK core
 ├── internal/                     # FlatBuffers generated code, events, H264, concurrent map, etc.
-├── examples/main.go              # Minimal startup example
+├── examples/main.go              # Self-checking feature-tour example
+├── examples/prometheus/          # Prometheus client_golang integration (separate module)
+├── examples/otel/                # OpenTelemetry Metrics integration (separate module)
 ├── examples/videoroom/           # Multi-party room Go backend (WebSocket)
 └── examples-frontend/videoroom/  # Browser frontend demo (Bun + mediasoup-client)
 ```

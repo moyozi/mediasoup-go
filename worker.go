@@ -81,11 +81,12 @@ func NewWorker(settings *WorkerSettings) Worker {
 		panic(err)
 	}
 	cmd.ExtraFiles = []*os.File{producerReader, consumerWriter}
-	channel, spawnDone := NewChannel(producerWriter, consumerReader)
+	channel, spawnDone := NewChannel(producerWriter, consumerReader, settings.Metrics)
 
 	cmd.Env = []string{"MEDIASOUP_VERSION=" + os.Getenv("MEDIASOUP_VERSION")}
 	slog.Debug("cmd", "args", cmd.Args, "env", cmd.Env)
 	if err := cmd.Start(); err != nil {
+		channel.recordWorkerEvent(WorkerMetricEvent{State: "start_failed", Err: err})
 		channel.Close()
 		producerReader.Close()
 		consumerWriter.Close()
@@ -101,7 +102,7 @@ func NewWorker(settings *WorkerSettings) Worker {
 		closed:           atomic.Bool{},
 		died:             atomic.Bool{},
 		subprocessClosed: atomic.Bool{},
-		appData:          WorkerAppData{},
+		appData:          settings.AppData,
 		webRtcServers:    make(map[WebRtcServer]struct{}),
 		routers:          make(map[Router]struct{}),
 		observer:         events.New[WorkerObserverEvents](),
@@ -150,6 +151,7 @@ func NewWorker(settings *WorkerSettings) Worker {
 		w.pid = cmd.Process.Pid
 		w.pids = strconv.Itoa(cmd.Process.Pid)
 		w.child = cmd.Process
+		channel.recordWorkerEvent(WorkerMetricEvent{State: "started", PID: cmd.Process.Pid})
 		w.Emit("@success", WorkerEvents{AtSuccess: struct{}{}})
 	}
 	w.handleListernerError()
@@ -242,6 +244,7 @@ func (w *workerImpl) WorkerDied(err error) {
 	// 子进程已经退出，这个标志也要跟着置位 —— 外部靠它判断
 	// "worker 进程没了"，不置位的话 SubprocessClosed() 永远是 false。
 	w.subprocessClosed.Store(true)
+	w.channel.recordWorkerEvent(WorkerMetricEvent{State: "died", PID: w.pid, Err: err})
 
 	w.channel.Close()
 	for _, router := range w.takeRouters() {
@@ -286,6 +289,7 @@ func (w *workerImpl) Close() {
 		_ = w.child.Kill()
 	}
 
+	w.channel.recordWorkerEvent(WorkerMetricEvent{State: "closed", PID: w.pid})
 	w.observer.Emit("close", WorkerObserverEvents{Close: struct{}{}})
 }
 

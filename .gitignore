@@ -4,6 +4,8 @@
 /videoroom
 /examples/videoroom/videoroom
 /examples/videoroom/examples
+/examples/prometheus/prometheus
+/examples/otel/otel
 /examples/main
 *.exe
 *.test
