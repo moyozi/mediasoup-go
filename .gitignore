@@ -6,6 +6,8 @@
 /examples/videoroom/examples
 /examples/prometheus/prometheus
 /examples/otel/otel
+/examples/stress/stress
+/examples/webrtc-stress/webrtc-stress
 /examples/main
 *.exe
 *.test
