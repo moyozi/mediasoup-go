@@ -397,6 +397,32 @@ func TestGenerateRouterRtpCapabilities(t *testing.T) {
 	}
 }
 
+// TestGenerateRouterRtpCapabilitiesAcceptsH264MediaCodecWithParameters verifies
+// that H264 media codecs carrying a packetization-mode and profile-level-id are
+// matched against the supported H264 capability non-strictly, like Node.js
+// generateRouterRtpCapabilities() does. Strict matching happens later when a
+// Producer's RTP parameters are negotiated.
+func TestGenerateRouterRtpCapabilitiesAcceptsH264MediaCodecWithParameters(t *testing.T) {
+	caps, err := GenerateRouterRtpCapabilities([]*RtpCodecCapability{
+		{
+			MimeType:  "video/H264",
+			ClockRate: 90000,
+			Parameters: map[string]any{
+				"packetization-mode":      1,
+				"profile-level-id":        "42e01f",
+				"level-asymmetry-allowed": 1,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateRouterRtpCapabilities(H264) error = %v", err)
+	}
+
+	if len(caps.Codecs) == 0 || !strings.EqualFold(caps.Codecs[0].MimeType, "video/H264") {
+		t.Fatalf("generated codecs = %v, want video/H264", codecMimeTypes(caps.Codecs))
+	}
+}
+
 // TestGenerateRouterRtpCapabilitiesPreferredPayloadType verifies that a codec
 // with a preferred payload type keeps it and does not consume another one.
 func TestGenerateRouterRtpCapabilitiesPreferredPayloadType(t *testing.T) {

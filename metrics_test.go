@@ -3,8 +3,7 @@ package mediasoup
 import (
 	"testing"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 )
 
 func TestChannelMetricsRecordsRequestSuccess(t *testing.T) {
@@ -15,7 +14,7 @@ func TestChannelMetricsRecordsRequestSuccess(t *testing.T) {
 		metrics = append(metrics, m)
 	}
 
-	if _, err := ch.Request(Request.MethodWORKER_DUMP, nil, ""); err != nil {
+	if _, err := ch.Request(rtc.ChannelRequestBodyWorkerDump, nil, ""); err != nil {
 		t.Fatalf("Request() error = %v", err)
 	}
 
@@ -23,8 +22,8 @@ func TestChannelMetricsRecordsRequestSuccess(t *testing.T) {
 		t.Fatalf("OnRPCRequest calls = %d, want 1", len(metrics))
 	}
 
-	if got := metrics[0].Method; got != "WORKER_DUMP" {
-		t.Errorf("Method = %q, want WORKER_DUMP", got)
+	if got := metrics[0].Method; got != "WorkerDump" {
+		t.Errorf("Method = %q, want WorkerDump", got)
 	}
 	if metrics[0].Err != nil {
 		t.Errorf("Err = %v, want nil", metrics[0].Err)
@@ -45,7 +44,7 @@ func TestChannelMetricsRecordsRequestError(t *testing.T) {
 		metrics = append(metrics, m)
 	}
 
-	if _, err := ch.Request(Request.MethodWORKER_DUMP, nil, ""); err == nil {
+	if _, err := ch.Request(rtc.ChannelRequestBodyWorkerDump, nil, ""); err == nil {
 		t.Fatal("Request() error = nil, want write error")
 	}
 
@@ -55,8 +54,8 @@ func TestChannelMetricsRecordsRequestError(t *testing.T) {
 	if metrics[0].Err == nil {
 		t.Error("Err = nil, want the channel write error")
 	}
-	if got := metrics[0].Method; got != "WORKER_DUMP" {
-		t.Errorf("Method = %q, want WORKER_DUMP", got)
+	if got := metrics[0].Method; got != "WorkerDump" {
+		t.Errorf("Method = %q, want WorkerDump", got)
 	}
 }
 
@@ -68,15 +67,15 @@ func TestChannelMetricsRecordsNotify(t *testing.T) {
 		metrics = append(metrics, m)
 	}
 
-	if err := ch.Notify(Notification.EventWORKER_CLOSE, nil, ""); err != nil {
+	if err := ch.Notify(EventWORKER_CLOSE, nil, ""); err != nil {
 		t.Fatalf("Notify() error = %v", err)
 	}
 
 	if len(metrics) != 1 {
 		t.Fatalf("OnNotify calls = %d, want 1", len(metrics))
 	}
-	if got := metrics[0].Event; got != "WORKER_CLOSE" {
-		t.Errorf("Event = %q, want WORKER_CLOSE", got)
+	if got := metrics[0].Event; got != "WorkerClose" {
+		t.Errorf("Event = %q, want WorkerClose", got)
 	}
 	if metrics[0].Err != nil {
 		t.Errorf("Err = %v, want nil", metrics[0].Err)

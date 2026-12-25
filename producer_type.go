@@ -51,10 +51,6 @@ type ProducerDump struct {
 	Paused          bool
 }
 
-type ProducerStat struct {
-	RtpStreamRecvStats
-}
-
 type ProducerTraceEventType string
 
 const (
@@ -138,7 +134,7 @@ type Producer interface {
 	Dump() (ProducerDump, error)
 
 	// Get Producer stats
-	GetStats() ([]ProducerStat, error)
+	GetStats() ([]any, error)
 
 	// Pause the Producer
 	Pause() error

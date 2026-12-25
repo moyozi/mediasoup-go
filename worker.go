@@ -1,6 +1,7 @@
 package mediasoup
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,10 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
-	worker "github.com/moyozi/mediasoup/internal/FBS/Worker"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	transporttypes "github.com/moyozi/mediasoup/internal/FBS/RTC/TransportTypes"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -28,15 +27,44 @@ type workerImpl struct {
 	closed           atomic.Bool
 	died             atomic.Bool
 	subprocessClosed atomic.Bool
-	appData          WorkerAppData
-	mapsMu           sync.RWMutex
-	webRtcServers    map[WebRtcServer]struct{}
-	routers          map[Router]struct{}
-	observer         WorkerObserver
+	// waitDone is closed once cmd.Wait() has returned, so Close() can wait for
+	// the subprocess to be reaped instead of leaving a zombie behind, and so
+	// NewWorker() can tell "still starting" from "died during startup".
+	waitDone      chan struct{}
+	appData       WorkerAppData
+	mapsMu        sync.RWMutex
+	webRtcServers map[WebRtcServer]struct{}
+	routers       map[Router]struct{}
+	observer      WorkerObserver
 	events.EventEmmiter[WorkerEvents]
 }
 
+// NewWorker spawns a mediasoup-worker subprocess.
+//
+// It returns nil when the subprocess cannot be started or fails during startup,
+// mirroring the Node.js Worker which reports those failures through the
+// '@failure' event instead of throwing. Use NewWorkerE to get the reason as an
+// error instead of a nil Worker.
 func NewWorker(settings *WorkerSettings) Worker {
+	w, err := NewWorkerE(settings)
+	if err != nil {
+		slog.Error("NewWorker() failed", slog.Any("error", err))
+
+		return nil
+	}
+
+	return w
+}
+
+// NewWorkerE spawns a mediasoup-worker subprocess and reports startup failures
+// as an error instead of returning a nil Worker.
+func NewWorkerE(settings *WorkerSettings) (Worker, error) {
+	// The Node.js API is `new Worker(settings = {})`, so an omitted or nil
+	// settings must behave like an empty one instead of dereferencing nil.
+	if settings == nil {
+		settings = &WorkerSettings{}
+	}
+
 	logLevel := settings.LogLevel
 	logTags := settings.LogTags
 	rtcMinPort := settings.RTCMinPort
@@ -74,23 +102,33 @@ func NewWorker(settings *WorkerSettings) Worker {
 	cmd.Stdin = nil
 	producerReader, producerWriter, err := os.Pipe()
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("create channel pipe: %w", err)
 	}
 	consumerReader, consumerWriter, err := os.Pipe()
 	if err != nil {
-		panic(err)
+		producerReader.Close()
+		producerWriter.Close()
+
+		return nil, fmt.Errorf("create channel pipe: %w", err)
 	}
 	cmd.ExtraFiles = []*os.File{producerReader, consumerWriter}
 	channel, spawnDone := NewChannel(producerWriter, consumerReader, settings.Metrics)
 
-	cmd.Env = []string{"MEDIASOUP_VERSION=" + os.Getenv("MEDIASOUP_VERSION")}
+	// The Node.js worker keeps every environment variable so the child can
+	// still see LD_LIBRARY_PATH, ASAN options and any other setting the user
+	// exported in the parent process. Replacing the environment with a single
+	// MEDIASOUP_VERSION entry breaks that: a worker linked against a
+	// non-system libstdc++ (or run with a debug allocator) cannot be started
+	// from this SDK at all.
+	cmd.Env = append(os.Environ(), "MEDIASOUP_VERSION="+os.Getenv("MEDIASOUP_VERSION"))
 	slog.Debug("cmd", "args", cmd.Args, "env", cmd.Env)
 	if err := cmd.Start(); err != nil {
 		channel.recordWorkerEvent(WorkerMetricEvent{State: "start_failed", Err: err})
 		channel.Close()
 		producerReader.Close()
 		consumerWriter.Close()
-		return nil
+
+		return nil, fmt.Errorf("start worker process: %w", err)
 	}
 	// The child owns its inherited copies now; keeping the parent ends open
 	// would leak two descriptors per worker.
@@ -102,6 +140,7 @@ func NewWorker(settings *WorkerSettings) Worker {
 		closed:           atomic.Bool{},
 		died:             atomic.Bool{},
 		subprocessClosed: atomic.Bool{},
+		waitDone:         make(chan struct{}),
 		appData:          settings.AppData,
 		webRtcServers:    make(map[WebRtcServer]struct{}),
 		routers:          make(map[Router]struct{}),
@@ -114,6 +153,10 @@ func NewWorker(settings *WorkerSettings) Worker {
 		// 在 'exit'/'error' 里走 workerDied()。Go 这边 cmd.Wait() 把两件事
 		// 都等到了，所以要区分"自己关的"和"意外挂的"。
 		err := cmd.Wait()
+		// Signal that the subprocess has been reaped. Close() waits for this so
+		// it does not return while the child is still a zombie, and NewWorker()
+		// uses it to detect a startup failure.
+		close(w.waitDone)
 		if w.closed.Load() {
 			// 我们主动 Close() 的：只补发 subprocessclose（对齐官方 child
 			// 'close' 事件的语义），不要报 died。
@@ -139,12 +182,15 @@ func NewWorker(settings *WorkerSettings) Worker {
 		// worker 意外退出：带上真实的 exit code / 错误，不要吞掉它
 		// —— 排查线上 worker 崩溃时这是唯一的线索。
 		w.WorkerDied(fmt.Errorf("worker process died [code:%d]: %w", code, err))
+		// 与官方 workerDied() 对齐：子进程真的退出了才发 'subprocessclose'。
+		// WorkerDied() 里发这一次，这里不再重复（重复发会让接收方把同一个
+		// 子进程退出处理两遍）。
 	}()
 	select {
 	case <-spawnDone:
 		if w.closed.Load() {
 			// The worker exited before completing startup.
-			return nil
+			return nil, errors.New("worker process exited before completing startup")
 		}
 
 		channel.SetPid(cmd.Process.Pid)
@@ -153,9 +199,50 @@ func NewWorker(settings *WorkerSettings) Worker {
 		w.child = cmd.Process
 		channel.recordWorkerEvent(WorkerMetricEvent{State: "started", PID: cmd.Process.Pid})
 		w.Emit("@success", WorkerEvents{AtSuccess: struct{}{}})
+	case <-w.waitDone:
+		// The subprocess exited before sending the running notification: this
+		// is a startup failure, not a usable worker. The Node.js Worker emits
+		// '@failure' and a caller awaiting it rejects; returning a live-looking
+		// Worker here would hand out an object whose every request fails.
+		if w.closed.Load() {
+			return nil, errors.New("worker process exited before completing startup")
+		}
+
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+
+		if code == 42 {
+			slog.Error(
+				"worker process failed due to wrong settings",
+				slog.Int("pid", cmd.Process.Pid),
+			)
+			w.Close()
+			w.Emit("@failure", WorkerEvents{AtFailure: events.NewEvent1(
+				fmt.Errorf("wrong settings"))})
+
+			return nil, errors.New("wrong settings")
+		}
+
+		slog.Error(
+			"worker process failed unexpectedly",
+			slog.Int("pid", cmd.Process.Pid),
+			slog.Int("code", code),
+		)
+		w.Close()
+		w.Emit("@failure", WorkerEvents{AtFailure: events.NewEvent1(
+			fmt.Errorf("worker process failed unexpectedly [pid:%d, code:%d]",
+				cmd.Process.Pid, code))})
+
+		return nil, fmt.Errorf(
+			"worker process failed unexpectedly [pid:%d, code:%d]",
+			cmd.Process.Pid, code,
+		)
 	}
 	w.handleListernerError()
-	return w
+
+	return w, nil
 }
 
 func (w *workerImpl) addWebRtcServer(server WebRtcServer) {
@@ -241,9 +328,11 @@ func (w *workerImpl) WorkerDied(err error) {
 		return
 	}
 	w.died.Store(true)
-	// 子进程已经退出，这个标志也要跟着置位 —— 外部靠它判断
-	// "worker 进程没了"，不置位的话 SubprocessClosed() 永远是 false。
-	w.subprocessClosed.Store(true)
+	// 子进程已经退出。这个标志由 markSubprocessClosed() 在发事件时置位，
+	// 不能在这里提前 Store(true) —— 那会让 markSubprocessClosed() 认为
+	// 'subprocessclose' 已经发过而直接返回，导致外部永远收不到该事件
+	// （这正是之前失败的原因）。外部靠 SubprocessClosed() 判断
+	// "worker 进程没了"，置位时机由下面那一次调用保证。
 	w.channel.recordWorkerEvent(WorkerMetricEvent{State: "died", PID: w.pid, Err: err})
 
 	w.channel.Close()
@@ -256,7 +345,10 @@ func (w *workerImpl) WorkerDied(err error) {
 	w.Emit("died", WorkerEvents{Died: events.NewEvent1(err)})
 	// 官方 workerDied() 还会发 'subprocessclose'（进程真的退出了），
 	// 与 'died' 是两个不同语义的事件，都要发。
-	w.Emit("subprocessclose", WorkerEvents{Subprocessclose: struct{}{}})
+	// 走 markSubprocessClosed() 而不是直接 Emit：cmd.Wait() 的那条 goroutine
+	// 在我们的 closed CAS 失败后也可能已经补发过，直接 Emit 会重复触发，
+	// 而上游的 'subprocessclose' 只发一次（由 #subprocessClosed 守卫）。
+	w.markSubprocessClosed()
 	w.observer.Emit("close", WorkerObserverEvents{Close: struct{}{}})
 }
 
@@ -281,12 +373,20 @@ func (w *workerImpl) Close() {
 	}
 
 	// 通知子进程退出（官方 Channel.notify(WORKER_CLOSE)）。
-	_ = w.channel.Notify(Notification.EventWORKER_CLOSE, nil, "")
+	_ = w.channel.Notify(EventWORKER_CLOSE, nil, "")
 	w.channel.Close()
 
 	// 兜底：子进程若没在 channel 关闭后自行退出，强制结束，避免留僵尸进程。
 	if w.child != nil {
 		_ = w.child.Kill()
+	}
+
+	// Wait for cmd.Wait() to reap the child. Without this Close() may return
+	// while the subprocess is still a zombie, which piles up when workers are
+	// created and destroyed in a pool. The wait goroutine always closes
+	// waitDone, so this cannot block forever.
+	if w.waitDone != nil {
+		<-w.waitDone
 	}
 
 	w.channel.recordWorkerEvent(WorkerMetricEvent{State: "closed", PID: w.pid})
@@ -298,23 +398,35 @@ func (w *workerImpl) Closed() bool {
 }
 
 func (w *workerImpl) AppData() WorkerAppData {
+	w.mapsMu.RLock()
+	defer w.mapsMu.RUnlock()
+
 	return w.appData
 }
 
 func (w *workerImpl) SetAppData(data WorkerAppData) {
+	w.mapsMu.Lock()
+	defer w.mapsMu.Unlock()
+
 	w.appData = data
 }
 
 func (w *workerImpl) Dump() (*WorkerDump, error) {
 	resp, err := w.channel.Request(
-		Request.MethodWORKER_DUMP,
-		&Request.BodyT{Type: Request.BodyNONE},
+		rtc.ChannelRequestBodyWorkerDump,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyWorkerDump,
+			Value: &rtc.WorkerDumpRequestT{},
+		},
 		w.pids,
 	)
 	if err != nil {
 		return nil, err
 	}
-	dump := resp.Body.Value.(*worker.DumpResponseT)
+	dump, err := bodyAs[rtc.WorkerDumpT](resp)
+	if err != nil {
+		return nil, err
+	}
 	ret := &WorkerDump{
 		PID:             dump.Pid,
 		WebRTCServerIDs: dump.WebRtcServerIds,
@@ -334,14 +446,20 @@ func (w *workerImpl) Dump() (*WorkerDump, error) {
 
 func (w *workerImpl) GetResourceUsage() (*WorkerResourceUsage, error) {
 	resp, err := w.channel.Request(
-		Request.MethodWORKER_GET_RESOURCE_USAGE,
-		&Request.BodyT{Type: Request.BodyNONE},
+		rtc.ChannelRequestBodyWorkerGetResourceUsage,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyWorkerGetResourceUsage,
+			Value: &rtc.WorkerGetResourceUsageRequestT{},
+		},
 		w.pids,
 	)
 	if err != nil {
 		return nil, err
 	}
-	u := resp.Body.Value.(*worker.ResourceUsageResponseT)
+	u, err := bodyAs[rtc.WorkerGetResourceUsageResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 	ret := &WorkerResourceUsage{
 		RUUtime:    u.RuUtime,
 		RUStime:    u.RuStime,
@@ -365,10 +483,10 @@ func (w *workerImpl) GetResourceUsage() (*WorkerResourceUsage, error) {
 
 func (w *workerImpl) UpdateSettings(req *WorkerUpdateableSettings) error {
 	_, err := w.channel.Request(
-		Request.MethodWORKER_UPDATE_SETTINGS,
-		&Request.BodyT{
-			Type: Request.BodyWorker_UpdateSettingsRequest,
-			Value: &worker.UpdateSettingsRequestT{
+		rtc.ChannelRequestBodyWorkerUpdateSettings,
+		&rtc.ChannelRequestBodyT{
+			Type: rtc.ChannelRequestBodyWorkerUpdateSettings,
+			Value: &rtc.WorkerUpdateSettingsRequestT{
 				LogLevel: req.LogLevel,
 				LogTags:  req.LogTags,
 			},
@@ -380,13 +498,13 @@ func (w *workerImpl) UpdateSettings(req *WorkerUpdateableSettings) error {
 
 func (w *workerImpl) CreateWebRtcServer(req *WebRtcServerOption) (WebRtcServer, error) {
 	id := uuid.NewString()
-	var listenInfos []*transport.ListenInfoT
+	var listenInfos []*transporttypes.ListenInfoT
 	for _, listenInfo := range req.ListenInfos {
 		listenInfos = append(listenInfos, ToFbsListenInfo(listenInfo))
 	}
-	r := &worker.CreateWebRtcServerRequestT{WebRtcServerId: id, ListenInfos: listenInfos}
-	body := &Request.BodyT{Type: Request.BodyWorker_CreateWebRtcServerRequest, Value: r}
-	_, err := w.channel.Request(Request.MethodWORKER_CREATE_WEBRTCSERVER, body, w.pids)
+	r := &rtc.WorkerCreateWebRtcServerRequestT{WebRtcServerId: id, ListenInfos: listenInfos}
+	body := &rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyWorkerCreateWebRtcServer, Value: r}
+	_, err := w.channel.Request(rtc.ChannelRequestBodyWorkerCreateWebRtcServer, body, w.pids)
 	if err != nil {
 		return nil, err
 	}
@@ -401,11 +519,11 @@ func (w *workerImpl) CreateWebRtcServer(req *WebRtcServerOption) (WebRtcServer, 
 
 func (w *workerImpl) CreateRouter(req *RouterOption) (Router, error) {
 	routerId := uuid.NewString()
-	body := &Request.BodyT{
-		Type:  Request.BodyWorker_CreateRouterRequest,
-		Value: &worker.CreateRouterRequestT{RouterId: routerId},
+	body := &rtc.ChannelRequestBodyT{
+		Type:  rtc.ChannelRequestBodyWorkerCreateRouter,
+		Value: &rtc.WorkerCreateRouterRequestT{RouterId: routerId},
 	}
-	_, err := w.channel.Request(Request.MethodWORKER_CREATE_ROUTER, body, w.pids)
+	_, err := w.channel.Request(rtc.ChannelRequestBodyWorkerCreateRouter, body, w.pids)
 	if err != nil {
 		return nil, err
 	}

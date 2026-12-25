@@ -7,10 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	consumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	consumertypes "github.com/moyozi/mediasoup/internal/FBS/RTC/ConsumerTypes"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -102,7 +100,7 @@ func (c *consumerImpl) Kind() MediaKind {
 
 // RTP parameters
 func (c *consumerImpl) RTPParameters() RtpParameters {
-	return c.data.rtpParameters
+	return CloneRtpParameters(c.data.rtpParameters)
 }
 
 // Consumer type
@@ -213,10 +211,10 @@ func (c *consumerImpl) Close() {
 
 	// TRANSPORT_CLOSE_CONSUMER is handled by the Transport, so the request must
 	// be sent to the Transport handler (as the Node.js implementation does).
-	c.channel.Request(Request.MethodTRANSPORT_CLOSE_CONSUMER,
-		&Request.BodyT{
-			Type:  Request.BodyTransport_CloseConsumerRequest,
-			Value: &transport.CloseConsumerRequestT{ConsumerId: c.consumerId},
+	c.channel.Request(rtc.ChannelRequestBodyTransportCloseConsumer,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyTransportCloseConsumer,
+			Value: &rtc.TransportCloseConsumerRequestT{ConsumerId: c.consumerId},
 		}, c.transportId)
 	c.Emit("@close", ConsumerEvents{AtClose: struct{}{}})
 	c.observer.Emit("close", ConsumerObserverEvents{Close: struct{}{}})
@@ -235,36 +233,37 @@ func (c *consumerImpl) TransportClosed() {
 
 // Dump Consumer
 func (c *consumerImpl) Dump() (ConsumerDump, error) {
-	resp, err := c.channel.Request(Request.MethodCONSUMER_DUMP, nil, c.consumerId)
+	resp, err := c.channel.Request(rtc.ChannelRequestBodyConsumerDump, nil, c.consumerId)
 	if err != nil {
-		return nil, err
+		return ConsumerDump{}, err
 	}
 
-	data := resp.Body.Value.(*consumer.DumpResponseT)
+	data, err := bodyAs[rtc.ConsumerDumpT](resp)
+	if err != nil {
+		return ConsumerDump{}, err
+	}
 
 	return parseConsumerDumpResponse(data), nil
 }
 
 // Get Consumer stats
-func (c *consumerImpl) GetStats() ([]interface{}, error) {
-	resp, err := c.channel.Request(Request.MethodCONSUMER_GET_STATS, nil, c.consumerId)
+func (c *consumerImpl) GetStats() ([]any, error) {
+	resp, err := c.channel.Request(rtc.ChannelRequestBodyConsumerGetStats, nil, c.consumerId)
 	if err != nil {
 		return nil, err
 	}
 
-	stats := resp.Body.Value.(*consumer.GetStatsResponseT)
-
-	ret := make([]interface{}, 0, len(stats.Stats))
-	for _, stat := range stats.Stats {
-		ret = append(ret, parseRtpStreamStats(stat))
+	data, err := bodyAs[rtc.StatsCollectorGetStatsResponseT](resp)
+	if err != nil {
+		return nil, err
 	}
 
-	return ret, nil
+	return statsFromFbs(data), nil
 }
 
 // Pause the Consumer
 func (c *consumerImpl) Pause() error {
-	_, err := c.channel.Request(Request.MethodCONSUMER_PAUSE, nil, c.consumerId)
+	_, err := c.channel.Request(rtc.ChannelRequestBodyConsumerPause, nil, c.consumerId)
 	if err != nil {
 		return err
 	}
@@ -284,7 +283,7 @@ func (c *consumerImpl) Pause() error {
 
 // Resume the Consumer
 func (c *consumerImpl) Resume() error {
-	_, err := c.channel.Request(Request.MethodCONSUMER_RESUME, nil, c.consumerId)
+	_, err := c.channel.Request(rtc.ChannelRequestBodyConsumerResume, nil, c.consumerId)
 	if err != nil {
 		return err
 	}
@@ -306,14 +305,14 @@ func (c *consumerImpl) SetPreferredLayers(layers ConsumerLayers) error {
 	if layers.TemporalLayer != nil {
 		temporallayer = layers.TemporalLayer
 	}
-	resp, err := c.channel.Request(Request.MethodCONSUMER_SET_PREFERRED_LAYERS, &Request.BodyT{
-		Type: Request.BodyConsumer_SetPreferredLayersRequest,
+	resp, err := c.channel.Request(rtc.ChannelRequestBodyConsumerSetPreferredLayers, &rtc.ChannelRequestBodyT{
+		Type: rtc.ChannelRequestBodyConsumerSetPreferredLayers,
 
 		// The request body is a SetPreferredLayersRequest wrapping
 		// ConsumerLayers, like upstream consumer.setPreferredLayers() which
 		// packs FbsConsumer.SetPreferredLayersRequest.
-		Value: &consumer.SetPreferredLayersRequestT{
-			PreferredLayers: &consumer.ConsumerLayersT{
+		Value: &rtc.ConsumerSetPreferredLayersRequestT{
+			PreferredLayers: &rtc.ConsumerLayersT{
 				SpatialLayer:  byte(layers.SpatialLayer),
 				TemporalLayer: temporallayer,
 			},
@@ -323,7 +322,10 @@ func (c *consumerImpl) SetPreferredLayers(layers ConsumerLayers) error {
 		return err
 	}
 	// Response is empty for non Simulcast Consumers.
-	resp2 := resp.Body.Value.(*consumer.SetPreferredLayersResponseT)
+	resp2, err := bodyAs[rtc.ConsumerSetPreferredLayersResponseT](resp)
+	if err != nil {
+		return err
+	}
 
 	var preferredLayers *ConsumerLayers
 
@@ -342,16 +344,19 @@ func (c *consumerImpl) SetPreferredLayers(layers ConsumerLayers) error {
 
 // Set priority
 func (c *consumerImpl) SetPriority(priority byte) error {
-	resp, err := c.channel.Request(Request.MethodCONSUMER_SET_PRIORITY, &Request.BodyT{
-		Type: Request.BodyConsumer_SetPriorityRequest,
-		Value: &consumer.SetPriorityRequestT{
+	resp, err := c.channel.Request(rtc.ChannelRequestBodyConsumerSetPriority, &rtc.ChannelRequestBodyT{
+		Type: rtc.ChannelRequestBodyConsumerSetPriority,
+		Value: &rtc.ConsumerSetPriorityRequestT{
 			Priority: byte(priority),
 		},
 	}, c.consumerId)
 	if err != nil {
 		return err
 	}
-	resp2 := resp.Body.Value.(*consumer.SetPriorityResponseT)
+	resp2, err := bodyAs[rtc.ConsumerSetPriorityResponseT](resp)
+	if err != nil {
+		return err
+	}
 	c.stateMu.Lock()
 	c.priority = resp2.Priority
 	c.stateMu.Unlock()
@@ -365,16 +370,16 @@ func (c *consumerImpl) UnsetPriority() error {
 
 // Request a key frame to the Producer
 func (c *consumerImpl) RequestKeyFrame() error {
-	_, err := c.channel.Request(Request.MethodCONSUMER_REQUEST_KEY_FRAME, nil, c.consumerId)
+	_, err := c.channel.Request(rtc.ChannelRequestBodyConsumerRequestKeyFrame, nil, c.consumerId)
 	return err
 }
 
 // Enable 'trace' event
 func (c *consumerImpl) EnableTraceEvent(types []ConsumerTraceEventType) error {
-	events := []consumer.TraceEventType{}
+	evts := []consumertypes.TraceEventType{}
 
 	for _, v := range types {
-		eventType, ok := consumer.EnumValuesTraceEventType[strings.ToUpper(string(v))]
+		eventType, ok := consumertypes.EnumValuesTraceEventType[strings.ToUpper(string(v))]
 		if !ok {
 			// Unknown event types are not fatal, as in the Node.js
 			// implementation which just warns about them.
@@ -383,21 +388,21 @@ func (c *consumerImpl) EnableTraceEvent(types []ConsumerTraceEventType) error {
 			continue
 		}
 
-		events = append(events, eventType)
+		evts = append(evts, eventType)
 	}
-	_, err := c.channel.Request(Request.MethodCONSUMER_ENABLE_TRACE_EVENT,
-		&Request.BodyT{
-			Type:  Request.BodyConsumer_EnableTraceEventRequest,
-			Value: &consumer.EnableTraceEventRequestT{Events: events},
+	_, err := c.channel.Request(rtc.ChannelRequestBodyConsumerEnableTraceEvent,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyConsumerEnableTraceEvent,
+			Value: &rtc.ConsumerEnableTraceEventRequestT{Events: evts},
 		}, c.consumerId,
 	)
 	return err
 }
 
 func (p *consumerImpl) handleWorkerNotifications() {
-	p.channel.On(events.EventName(p.consumerId), func(arg *Notification.NotificationT) {
+	p.channel.On(events.EventName(p.consumerId), func(arg *Notification) {
 		switch arg.Event {
-		case Notification.EventCONSUMER_PRODUCER_CLOSE:
+		case EventCONSUMER_PRODUCER_CLOSE:
 			if !p.markClosed() {
 				break
 			}
@@ -405,7 +410,7 @@ func (p *consumerImpl) handleWorkerNotifications() {
 			p.Emit("@producerclose", ConsumerEvents{AtProducerClose: struct{}{}})
 			p.Emit("producerclose", ConsumerEvents{ProducerClose: struct{}{}})
 			p.observer.Emit("close", ConsumerObserverEvents{Close: struct{}{}})
-		case Notification.EventCONSUMER_PRODUCER_PAUSE:
+		case EventCONSUMER_PRODUCER_PAUSE:
 			p.stateMu.Lock()
 			if p.producerPaused {
 				p.stateMu.Unlock()
@@ -419,7 +424,7 @@ func (p *consumerImpl) handleWorkerNotifications() {
 			if notPaused {
 				p.observer.Emit("pause", ConsumerObserverEvents{Pause: struct{}{}})
 			}
-		case Notification.EventCONSUMER_PRODUCER_RESUME:
+		case EventCONSUMER_PRODUCER_RESUME:
 
 			p.stateMu.Lock()
 			if !p.producerPaused {
@@ -433,8 +438,11 @@ func (p *consumerImpl) handleWorkerNotifications() {
 			if notPaused {
 				p.observer.Emit("resume", ConsumerObserverEvents{Resume: struct{}{}})
 			}
-		case Notification.EventCONSUMER_SCORE:
-			value := arg.Body.Value.(*consumer.ScoreNotificationT)
+		case EventCONSUMER_SCORE:
+			value, ok := notifyBodyAs[rtc.ConsumerScoreNotificationT](arg)
+			if !ok {
+				break
+			}
 			s := &ConsumerScore{
 				Score:          value.Score.Score,
 				ProducerScore:  value.Score.ProducerScore,
@@ -445,8 +453,11 @@ func (p *consumerImpl) handleWorkerNotifications() {
 			p.stateMu.Unlock()
 			p.Emit("score", ConsumerEvents{Score: events.NewEvent1(*s)})
 			p.observer.Emit("score", ConsumerObserverEvents{Score: events.NewEvent1(*s)})
-		case Notification.EventCONSUMER_LAYERS_CHANGE:
-			value := arg.Body.Value.(*consumer.LayersChangeNotificationT)
+		case EventCONSUMER_LAYERS_CHANGE:
+			value, ok := notifyBodyAs[rtc.ConsumerLayersChangeNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			// layers 是 optional（nil 表示"当前没有层"）。
 			var layer *ConsumerLayers
@@ -473,22 +484,28 @@ func (p *consumerImpl) handleWorkerNotifications() {
 				ConsumerObserverEvents{LayersChange: events.NewEvent1(ev)},
 			)
 
-		case Notification.EventCONSUMER_TRACE:
-			value := arg.Body.Value.(*consumer.TraceNotificationT)
+		case EventCONSUMER_TRACE:
+			value, ok := notifyBodyAs[rtc.ConsumerTraceNotificationT](arg)
+			if !ok {
+				break
+			}
 			trace := &ConsumerTraceEventData{
 				Type:      ConsumerTraceEventType(strings.ToLower(value.Type.String())),
 				Timestamp: int(value.Timestamp),
-				Direction: traceDirection(value.Direction),
+				Direction: traceDirection(byte(value.Direction)),
 				Info:      value.Info,
 			}
 			p.Emit("trace", ConsumerEvents{Trace: events.NewEvent1(*trace)})
 			p.observer.Emit("trace", ConsumerObserverEvents{Trace: events.NewEvent1(*trace)})
 
-		case Notification.EventCONSUMER_RTP:
+		case EventCONSUMER_RTP:
 			if p.Closed() {
 				break
 			}
-			value := arg.Body.Value.(*consumer.RtpNotificationT)
+			value, ok := notifyBodyAs[rtc.ConsumerRtpNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			p.Emit("rtp", ConsumerEvents{RTP: *bytes.NewBuffer(value.Data)})
 

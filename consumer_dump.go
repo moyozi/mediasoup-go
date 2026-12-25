@@ -1,126 +1,40 @@
 package mediasoup
 
 import (
-	fbsconsumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
-	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
-	fbsrtstream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
-	fbsrtxstream "github.com/moyozi/mediasoup/internal/FBS/RtxStream"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	consumertypes "github.com/moyozi/mediasoup/internal/FBS/RTC/ConsumerTypes"
+	rtp "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP"
+	rtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP/Types"
 )
 
-// parseConsumerDumpResponse mirrors parseConsumerDumpResponse() of the Node.js
-// Consumer module.
-func parseConsumerDumpResponse(data *fbsconsumer.DumpResponseT) ConsumerDump {
-	if data == nil || data.Data == nil || data.Data.Base == nil {
-		return nil
+// parseConsumerDumpResponse mirrors consumerDumpFromFbs() of the Node.js
+// fbsConversions module.
+//
+// Since 3.40 the schema has a single ConsumerDump table carrying every field
+// (the pre-3.40 one had a table per consumer type), so there is one parser and
+// one result type: which fields are meaningful depends on Type.
+func parseConsumerDumpResponse(data *rtc.ConsumerDumpT) ConsumerDump {
+	if data == nil {
+		return ConsumerDump{}
 	}
 
-	switch data.Data.Base.Type {
-	case rtpparameters.TypeSIMPLE:
-		return parseSimpleConsumerDump(data.Data)
-	case rtpparameters.TypeSIMULCAST:
-		return parseSimulcastConsumerDump(data.Data)
-	case rtpparameters.TypeSVC:
-		dump := parseSimulcastConsumerDump(data.Data)
-		dump.Type = "svc"
-
-		return dump
-	case rtpparameters.TypePIPE:
-		return parsePipeConsumerDump(data.Data)
-	default:
-		return nil
-	}
-}
-
-// parseSimpleConsumerDump mirrors parseSimpleConsumerDump() of the Node.js
-// Consumer module.
-func parseSimpleConsumerDump(data *fbsconsumer.ConsumerDumpT) SimpleConsumerDump {
-	base := parseBaseConsumerDump(data.Base)
-
-	dump := SimpleConsumerDump{
-		BaseConsumerDump: base,
-		Type:             "simple",
-	}
-
-	if len(data.RtpStreams) > 0 {
-		dump.RTPStream = *parseRtpStream(data.RtpStreams[0])
-	}
-
-	return dump
-}
-
-// parseSimulcastConsumerDump mirrors parseSimulcastConsumerDump() of the
-// Node.js Consumer module.
-func parseSimulcastConsumerDump(data *fbsconsumer.ConsumerDumpT) SimulcastConsumerDump {
-	base := parseBaseConsumerDump(data.Base)
-
-	dump := SimulcastConsumerDump{
-		BaseConsumerDump: base,
-		Type:             "simulcast",
-	}
-
-	if len(data.RtpStreams) > 0 {
-		dump.RTPStream = *parseRtpStream(data.RtpStreams[0])
-	}
-
-	if data.PreferredSpatialLayer != nil {
-		dump.PreferredSpatialLayer = int(*data.PreferredSpatialLayer)
-	}
-
-	if data.TargetSpatialLayer != nil {
-		dump.TargetSpatialLayer = int(*data.TargetSpatialLayer)
-	}
-
-	if data.CurrentSpatialLayer != nil {
-		dump.CurrentSpatialLayer = int(*data.CurrentSpatialLayer)
-	}
-
-	if data.PreferredTemporalLayer != nil {
-		dump.PreferredTemporalLayer = int(*data.PreferredTemporalLayer)
-	}
-
-	if data.TargetTemporalLayer != nil {
-		dump.TargetTemporalLayer = int(*data.TargetTemporalLayer)
-	}
-
-	if data.CurrentTemporalLayer != nil {
-		dump.CurrentTemporalLayer = int(*data.CurrentTemporalLayer)
-	}
-
-	return dump
-}
-
-// parsePipeConsumerDump mirrors parsePipeConsumerDump() of the Node.js
-// Consumer module.
-func parsePipeConsumerDump(data *fbsconsumer.ConsumerDumpT) PipeConsumerDump {
-	base := parseBaseConsumerDump(data.Base)
-
-	dump := PipeConsumerDump{
-		BaseConsumerDump: base,
-		Type:             "pipe",
-		RTPStreams:       []RtpStreamDump{},
-	}
-
-	for _, stream := range data.RtpStreams {
-		dump.RTPStreams = append(dump.RTPStreams, *parseRtpStream(stream))
-	}
-
-	return dump
-}
-
-// parseBaseConsumerDump mirrors parseBaseConsumerDump() of the Node.js
-// Consumer module.
-func parseBaseConsumerDump(data *fbsconsumer.BaseConsumerDumpT) BaseConsumerDump {
-	dump := BaseConsumerDump{
-		ID:             data.Id,
-		ProducerID:     data.ProducerId,
-		Kind:           MediaKind("video"),
-		Paused:         data.Paused,
-		ProducerPaused: data.ProducerPaused,
-		Priority:       int(data.Priority),
-	}
-
-	if data.Kind == rtpparameters.MediaKindAUDIO {
-		dump.Kind = AudioMediaKind
+	dump := ConsumerDump{
+		ID:                         data.Id,
+		Type:                       consumerTypeFromFbs(data.Type),
+		ProducerID:                 data.ProducerId,
+		Kind:                       mediaKindFromFbs(data.Kind),
+		SupportedCodecPayloadTypes: []int{},
+		TraceEventTypes:            []string{},
+		Paused:                     data.Paused,
+		ProducerPaused:             data.ProducerPaused,
+		Priority:                   int(data.Priority),
+		RTPStreams:                 []RtpStreamDump{},
+		PreferredSpatialLayer:      int(data.PreferredSpatialLayer),
+		TargetSpatialLayer:         int(data.TargetSpatialLayer),
+		CurrentSpatialLayer:        int(data.CurrentSpatialLayer),
+		PreferredTemporalLayer:     int(data.PreferredTemporalLayer),
+		TargetTemporalLayer:        int(data.TargetTemporalLayer),
+		CurrentTemporalLayer:       int(data.CurrentTemporalLayer),
 	}
 
 	if data.RtpParameters != nil {
@@ -136,11 +50,10 @@ func parseBaseConsumerDump(data *fbsconsumer.BaseConsumerDumpT) BaseConsumerDump
 			dump.ConsumableRTPEncodings,
 			RtpEncodingParameters{
 				SSRC:             encoding.Ssrc,
-				RID:              &encoding.Rid,
 				CodecPayloadType: encoding.CodecPayloadType,
-				DTX:              &encoding.Dtx,
+				DTX:              new(encoding.Dtx),
 				MaxBitrate:       encoding.MaxBitrate,
-				ScalabilityMode:  &encoding.ScalabilityMode,
+				ScalabilityMode:  new(encoding.ScalabilityMode),
 			},
 		)
 	}
@@ -155,28 +68,60 @@ func parseBaseConsumerDump(data *fbsconsumer.BaseConsumerDumpT) BaseConsumerDump
 	for _, traceEventType := range data.TraceEventTypes {
 		dump.TraceEventTypes = append(
 			dump.TraceEventTypes,
-			string(ConsumerTraceEventType(
-				traceEventTypeFromFbs(fbsconsumer.TraceEventType(traceEventType)),
-			)),
+			traceEventTypeFromFbs(traceEventType),
 		)
+	}
+
+	for _, stream := range data.RtpStreams {
+		if stream == nil {
+			continue
+		}
+
+		dump.RTPStreams = append(dump.RTPStreams, *parseRtpStream(stream))
 	}
 
 	return dump
 }
 
-// traceEventTypeFromFbs converts a FBS fbsconsumer.TraceEventType into the lower
+// consumerTypeFromFbs converts a FBS RtpParametersType into the consumer type
+// string, mirroring consumerTypeFromFbs() of the Node.js fbsConversions module.
+func consumerTypeFromFbs(typ rtptypes.RtpParametersType) string {
+	switch typ {
+	case rtptypes.RtpParametersTypeSIMPLE:
+		return "simple"
+	case rtptypes.RtpParametersTypeSIMULCAST:
+		return "simulcast"
+	case rtptypes.RtpParametersTypeSVC:
+		return "svc"
+	case rtptypes.RtpParametersTypePIPE:
+		return "pipe"
+	default:
+		return ""
+	}
+}
+
+// mediaKindFromFbs converts a FBS MediaKind into a MediaKind.
+func mediaKindFromFbs(kind rtptypes.MediaKind) MediaKind {
+	if kind == rtptypes.MediaKindAUDIO {
+		return AudioMediaKind
+	}
+
+	return VideoMediaKind
+}
+
+// traceEventTypeFromFbs converts a FBS transporttypes.TraceEventType into the lower
 // case string used by the Node.js implementation.
-func traceEventTypeFromFbs(traceType fbsconsumer.TraceEventType) string {
+func traceEventTypeFromFbs(traceType consumertypes.TraceEventType) string {
 	switch traceType {
-	case fbsconsumer.TraceEventTypeKEYFRAME:
+	case consumertypes.TraceEventTypeKEYFRAME:
 		return "keyframe"
-	case fbsconsumer.TraceEventTypeFIR:
+	case consumertypes.TraceEventTypeFIR:
 		return "fir"
-	case fbsconsumer.TraceEventTypeNACK:
+	case consumertypes.TraceEventTypeNACK:
 		return "nack"
-	case fbsconsumer.TraceEventTypePLI:
+	case consumertypes.TraceEventTypePLI:
 		return "pli"
-	case fbsconsumer.TraceEventTypeRTP:
+	case consumertypes.TraceEventTypeRTP:
 		return "rtp"
 	default:
 		return ""
@@ -185,7 +130,7 @@ func traceEventTypeFromFbs(traceType fbsconsumer.TraceEventType) string {
 
 // parseRtpStream mirrors parseRtpStream() of the Node.js rtpStreamFbsUtils
 // module.
-func parseRtpStream(data *fbsrtstream.DumpT) *RtpStreamDump {
+func parseRtpStream(data *rtp.RtpStreamDumpT) *RtpStreamDump {
 	if data == nil {
 		return nil
 	}
@@ -198,16 +143,12 @@ func parseRtpStream(data *fbsrtstream.DumpT) *RtpStreamDump {
 		dump.Params = parseRtpStreamParameters(data.Params)
 	}
 
-	if data.RtxStream != nil {
-		dump.RTXStream = parseRtxStream(data.RtxStream)
-	}
-
 	return dump
 }
 
 // parseRtpStreamParameters mirrors parseRtpStreamParameters() of the Node.js
 // rtpStreamFbsUtils module.
-func parseRtpStreamParameters(data *fbsrtstream.ParamsT) RtpStreamParametersDump {
+func parseRtpStreamParameters(data *rtp.RtpStreamParamsT) RtpStreamParametersDump {
 	dump := RtpStreamParametersDump{
 		EncodingIdx:    int(data.EncodingIdx),
 		SSRC:           int(data.Ssrc),
@@ -243,45 +184,9 @@ func parseRtpStreamParameters(data *fbsrtstream.ParamsT) RtpStreamParametersDump
 	return dump
 }
 
-// parseRtxStream mirrors parseRtxStream() of the Node.js rtpStreamFbsUtils
-// module.
-func parseRtxStream(data *fbsrtxstream.RtxDumpT) *RtxStreamDump {
-	if data == nil {
-		return nil
-	}
-
-	stream := &RtxStreamDump{}
-
-	if data.Params != nil {
-		stream.Params = parseRtxStreamParameters(data.Params)
-	}
-
-	return stream
-}
-
-// parseRtxStreamParameters mirrors parseRtxStreamParameters() of the Node.js
-// rtpStreamFbsUtils module.
-func parseRtxStreamParameters(data *fbsrtxstream.ParamsT) RtxStreamParameters {
-	params := RtxStreamParameters{
-		SSRC:        int(data.Ssrc),
-		PayloadType: int(data.PayloadType),
-		MimeType:    data.MimeType,
-		ClockRate:   int(data.ClockRate),
-		Cname:       data.Cname,
-	}
-
-	// An empty rrid means "undefined" in the Node.js implementation.
-	if data.Rrid != "" {
-		rrid := data.Rrid
-		params.RRID = &rrid
-	}
-
-	return params
-}
-
 // parseRtpParameters mirrors parseRtpParameters() of the Node.js
 // rtpParametersFbsUtils module.
-func parseRtpParameters(data *rtpparameters.RtpParametersT) RtpParameters {
+func parseRtpParameters(data *rtptypes.RtpParametersT) RtpParameters {
 	params := RtpParameters{
 		MSID: data.Msid,
 	}
@@ -380,7 +285,7 @@ func parseRtpParameters(data *rtpparameters.RtpParametersT) RtpParameters {
 
 // parseParameters mirrors parseParameters() of the Node.js
 // rtpParametersFbsUtils module.
-func parseParameters(data []*rtpparameters.ParameterT) map[string]any {
+func parseParameters(data []*rtptypes.KeyValueParametersEntryT) map[string]any {
 	parameters := map[string]any{}
 
 	for _, parameter := range data {
@@ -389,17 +294,17 @@ func parseParameters(data []*rtpparameters.ParameterT) map[string]any {
 		}
 
 		switch parameter.Value.Type {
-		case rtpparameters.ValueInteger32:
-			if value, ok := parameter.Value.Value.(*rtpparameters.Integer32T); ok {
-				parameters[parameter.Name] = value.Value
+		case rtptypes.KeyValueParametersValueKeyValueParametersInteger:
+			if value, ok := parameter.Value.Value.(*rtptypes.KeyValueParametersIntegerT); ok {
+				parameters[parameter.Key] = value.Value
 			}
-		case rtpparameters.ValueDouble:
-			if value, ok := parameter.Value.Value.(*rtpparameters.DoubleT); ok {
-				parameters[parameter.Name] = value.Value
+		case rtptypes.KeyValueParametersValueKeyValueParametersDouble:
+			if value, ok := parameter.Value.Value.(*rtptypes.KeyValueParametersDoubleT); ok {
+				parameters[parameter.Key] = value.Value
 			}
-		case rtpparameters.ValueString:
-			if value, ok := parameter.Value.Value.(*rtpparameters.StringT); ok {
-				parameters[parameter.Name] = value.Value
+		case rtptypes.KeyValueParametersValueKeyValueParametersString:
+			if value, ok := parameter.Value.Value.(*rtptypes.KeyValueParametersStringT); ok {
+				parameters[parameter.Key] = value.Value
 			}
 		}
 	}
@@ -410,29 +315,29 @@ func parseParameters(data []*rtpparameters.ParameterT) map[string]any {
 // rtpHeaderExtensionUriFromFbs converts a FBS RtpHeaderExtensionUri into the
 // URI string, mirroring rtpHeaderExtensionUriFromFbs() of the Node.js
 // rtpParametersFbsUtils module.
-func rtpHeaderExtensionUriFromFbs(uri rtpparameters.RtpHeaderExtensionUri) RtpHeaderExtensionUri {
+func rtpHeaderExtensionUriFromFbs(uri rtptypes.RtpHeaderExtensionUriType) RtpHeaderExtensionUri {
 	switch uri {
-	case rtpparameters.RtpHeaderExtensionUriMid:
+	case rtptypes.RtpHeaderExtensionUriTypeMID:
 		return MIDRtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriRtpStreamId:
+	case rtptypes.RtpHeaderExtensionUriTypeRTP_STREAM_ID:
 		return RTPStreamIDRtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriRepairRtpStreamId:
+	case rtptypes.RtpHeaderExtensionUriTypeREPAIRED_RTP_STREAM_ID:
 		return RepairedRTPStreamIDRtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriAbsSendTime:
+	case rtptypes.RtpHeaderExtensionUriTypeABS_SEND_TIME:
 		return AbsSendTimeRtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriTransportWideCcDraft01:
+	case rtptypes.RtpHeaderExtensionUriTypeTRANSPORT_WIDE_CC_01:
 		return TransportWideCC01RtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriSsrcAudioLevel:
+	case rtptypes.RtpHeaderExtensionUriTypeSSRC_AUDIO_LEVEL:
 		return SSRCAudioLevelRtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriDependencyDescriptor:
+	case rtptypes.RtpHeaderExtensionUriTypeDEPENDENCY_DESCRIPTOR:
 		return DependencyDescriptorRtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriVideoOrientation:
+	case rtptypes.RtpHeaderExtensionUriTypeVIDEO_ORIENTATION:
 		return VideoOrientationRtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriAbsCaptureTime:
+	case rtptypes.RtpHeaderExtensionUriTypeABS_CAPTURE_TIME:
 		return AbsCaptureTimeRtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriPlayoutDelay:
+	case rtptypes.RtpHeaderExtensionUriTypePLAYOUT_DELAY:
 		return PlayoutDelayRtpHeaderExtensionUri
-	case rtpparameters.RtpHeaderExtensionUriMediasoupPacketId:
+	case rtptypes.RtpHeaderExtensionUriTypeMEDIASOUP_PACKET_ID:
 		return MediasoupPacketIDRtpHeaderExtensionUri
 	default:
 		return ""

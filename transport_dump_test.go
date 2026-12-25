@@ -3,13 +3,13 @@ package mediasoup
 import (
 	"testing"
 
-	common "github.com/moyozi/mediasoup/internal/FBS/Common"
-	fbsplaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
-	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
-	fbsrtstream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
-	fbssrtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
-	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	dtlstypes "github.com/moyozi/mediasoup/internal/FBS/RTC/DTLS/Types"
+	ice "github.com/moyozi/mediasoup/internal/FBS/RTC/ICE"
+	icetypes "github.com/moyozi/mediasoup/internal/FBS/RTC/ICE/Types"
+	rtp "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP"
+	srtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SRTP/Types"
+	transporttypes "github.com/moyozi/mediasoup/internal/FBS/RTC/TransportTypes"
 )
 
 // TestToFbsRtpParametersAlwaysSerializesRequiredVectors asserts that codecs,
@@ -47,11 +47,13 @@ func TestToFBSRtpEncodingParametersAlwaysReturnsASlice(t *testing.T) {
 // TestTraceDirection verifies the "in"/"out" strings exposed for the trace
 // direction, mirroring the Node.js implementation.
 func TestTraceDirection(t *testing.T) {
-	if got := traceDirection(common.TraceDirectionDIRECTION_IN); got != "in" {
+	// In the 3.40 schema each namespace carries its own TraceDirection enum, so
+	// traceDirection() takes the raw byte value.
+	if got := traceDirection(byte(transporttypes.TraceDirectionDIRECTION_IN)); got != "in" {
 		t.Errorf("traceDirection(IN) = %q, want in", got)
 	}
 
-	if got := traceDirection(common.TraceDirectionDIRECTION_OUT); got != "out" {
+	if got := traceDirection(byte(transporttypes.TraceDirectionDIRECTION_OUT)); got != "out" {
 		t.Errorf("traceDirection(OUT) = %q, want out", got)
 	}
 }
@@ -59,7 +61,7 @@ func TestTraceDirection(t *testing.T) {
 // TestParseRtpStreamParametersRidAndRtx verifies the rid/rtx fields handling of
 // parseRtpStreamParameters().
 func TestParseRtpStreamParametersRidAndRtx(t *testing.T) {
-	params := parseRtpStreamParameters(&fbsrtstream.ParamsT{
+	params := parseRtpStreamParameters(&rtp.RtpStreamParamsT{
 		Rid:            "r0",
 		RtxSsrc:        new(uint32(2222)),
 		RtxPayloadType: new(byte(112)),
@@ -78,27 +80,27 @@ func TestParseRtpStreamParametersRidAndRtx(t *testing.T) {
 	}
 }
 
-// fbsPlainTransportDumpFixture builds the PlainTransport DumpResponse used by
+// fbsPlainTransportDumpFixture builds the PlainTransport dump used by
 // the parsePlainTransportDump() test.
-type fbsPlainTransportDumpFixture = fbsplaintransport.DumpResponseT
+type fbsPlainTransportDumpFixture = rtc.PlainTransportDumpT
 
-func newPlainTransportDumpFixture() *fbsplaintransport.DumpResponseT {
-	return &fbsplaintransport.DumpResponseT{
+func newPlainTransportDumpFixture() *rtc.PlainTransportDumpT {
+	return &rtc.PlainTransportDumpT{
 		Base:    transportDumpFixture{}.dump(),
 		RtcpMux: true,
 		Comedia: true,
-		Tuple: &transport.TupleT{
+		Tuple: &rtc.TransportTupleT{
 			LocalAddress: "10.0.0.1",
 			LocalPort:    44444,
-			Protocol:     transport.ProtocolUDP,
+			Protocol:     transporttypes.ProtocolUDP,
 		},
-		RtcpTuple: &transport.TupleT{
+		RtcpTuple: &rtc.TransportTupleT{
 			LocalAddress: "10.0.0.1",
 			LocalPort:    44445,
-			Protocol:     transport.ProtocolUDP,
+			Protocol:     transporttypes.ProtocolUDP,
 		},
-		SrtpParameters: &fbssrtpparameters.SrtpParametersT{
-			CryptoSuite: fbssrtpparameters.SrtpCryptoSuiteAES_CM_128_HMAC_SHA1_80,
+		SrtpParameters: &srtptypes.SrtpParametersT{
+			CryptoSuite: srtptypes.SrtpCryptoSuiteAES_CM_128_HMAC_SHA1_80,
 			KeyBase64:   "key",
 		},
 	}
@@ -107,35 +109,35 @@ func newPlainTransportDumpFixture() *fbsplaintransport.DumpResponseT {
 // TestParseWebRtcTransportDump verifies the WebRtcTransport dump parsing, which
 // was an empty stub before.
 func TestParseWebRtcTransportDump(t *testing.T) {
-	dump := parseWebRtcTransportDump(&fbswebrtctransport.DumpResponseT{
+	dump := parseWebRtcTransportDump(&rtc.WebRtcTransportDumpT{
 		Base:     transportDumpFixture{}.dump(),
-		IceState: fbswebrtctransport.IceStateCONNECTED,
-		IceParameters: &fbswebrtctransport.IceParametersT{
+		IceState: icetypes.IceStateCONNECTED,
+		IceParameters: &icetypes.IceParametersT{
 			UsernameFragment: "ufrag",
 			Password:         "pwd",
 			IceLite:          true,
 		},
-		IceCandidates: []*fbswebrtctransport.IceCandidateT{
+		IceCandidates: []*ice.IceCandidateT{
 			{
 				Foundation: "udpcandidate",
 				Priority:   1,
 				Address:    "10.0.0.1",
-				Protocol:   transport.ProtocolUDP,
+				Protocol:   transporttypes.ProtocolUDP,
 				Port:       44444,
-				Type:       fbswebrtctransport.IceCandidateTypeHOST,
-				TcpType:    new(fbswebrtctransport.IceCandidateTcpTypePASSIVE),
+				Type:       icetypes.IceCandidateTypeHOST,
+				TcpType:    new(icetypes.IceCandidateTcpTypePASSIVE),
 			},
 		},
-		DtlsParameters: &fbswebrtctransport.DtlsParametersT{
-			Role: fbswebrtctransport.DtlsRoleCLIENT,
-			Fingerprints: []*fbswebrtctransport.FingerprintT{
+		DtlsParameters: &dtlstypes.DtlsParametersT{
+			Role: dtlstypes.DtlsRoleCLIENT,
+			Fingerprints: []*dtlstypes.DtlsFingerprintT{
 				{
-					Algorithm: fbswebrtctransport.FingerprintAlgorithmSHA256,
+					Algorithm: dtlstypes.DtlsFingerprintAlgorithmSHA256,
 					Value:     "AA:BB",
 				},
 			},
 		},
-		DtlsState: fbswebrtctransport.DtlsStateCONNECTED,
+		DtlsState: dtlstypes.DtlsStateCONNECTED,
 	})
 
 	if dump.IceRole != ControlledIceRole {
@@ -221,8 +223,8 @@ func TestParsePlainTransportDump(t *testing.T) {
 // TestParseRtpMappingCodecs verifies the codec mapping parsing, which the
 // Producer dump relies on.
 func TestParseRtpMappingCodecs(t *testing.T) {
-	mapping := parseRtpMapping(&rtpparameters.RtpMappingT{
-		Codecs: []*rtpparameters.CodecMappingT{
+	mapping := parseRtpMapping(&rtc.ProducerRtpMappingT{
+		Codecs: []*rtc.ProducerRtpCodecMappingT{
 			{PayloadType: 111, MappedPayloadType: 100},
 		},
 	})

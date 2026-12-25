@@ -933,26 +933,31 @@ func transportStatsPayload(t mediasoup.WebRtcTransport) *ServerMessageTransportS
 	if err != nil || len(stats) == 0 {
 		return nil
 	}
-	s := stats[0]
-	payload := &ServerMessageTransportStatsPayload{
+	// Since 3.40 the stats are a list of tagged stats objects: the transport one
+	// is a TransportStats. The configured bitrate caps are no longer part of the
+	// stats (they only live in the transport options), so the caller keeps
+	// showing them from its own state.
+	//
+	// Which members the list holds and in which order is decided by the worker,
+	// so the transport one is looked up by type rather than taken from index 0.
+	var s mediasoup.TransportStats
+	var found bool
+	for _, stat := range stats {
+		if typed, ok := stat.(mediasoup.TransportStats); ok {
+			s, found = typed, true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+
+	return &ServerMessageTransportStatsPayload{
 		RecvBitrate:    s.RecvBitrate,
 		SendBitrate:    s.SendBitrate,
-		RTPRecvBitrate: s.RTPRecvBitrate,
-		RTPSendBitrate: s.RTPSendBitrate,
+		RTPRecvBitrate: s.RecvRtpBitrate,
+		RTPSendBitrate: s.SendRtpBitrate,
 	}
-	if s.MaxIncomingBitrate != nil {
-		v := *s.MaxIncomingBitrate
-		payload.MaxIncomingBitrate = &v
-	}
-	if s.MaxOutgoingBitrate != nil {
-		v := *s.MaxOutgoingBitrate
-		payload.MaxOutgoingBitrate = &v
-	}
-	if s.MinOutgoingBitrate != nil {
-		v := *s.MinOutgoingBitrate
-		payload.MinOutgoingBitrate = &v
-	}
-	return payload
 }
 
 func createTransport(room *Room, server mediasoup.WebRtcServer) (mediasoup.WebRtcTransport, error) {

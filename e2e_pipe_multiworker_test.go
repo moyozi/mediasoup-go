@@ -66,12 +66,12 @@ func TestE2EPipeProducerDifferentWorkersSameHost(t *testing.T) {
 	e2eSendRTPPackets(producer, payloadType, ssrc, 20)
 
 	stats := e2eWaitProducerPackets(t, result.PipeProducer, 20, 3*time.Second)
-	if stats[0].MimeType != "audio/opus" {
-		t.Errorf("piped producer MimeType = %q, want audio/opus", stats[0].MimeType)
+	if stats.Codec.MimeType != "audio/opus" {
+		t.Errorf("piped producer MimeType = %q, want audio/opus", stats.Codec.MimeType)
 	}
 
-	if stats[0].ByteCount == 0 {
-		t.Error("piped producer ByteCount = 0, want received bytes")
+	if stats.Inbound.BytesReceived == 0 {
+		t.Error("piped producer BytesReceived = 0, want received bytes")
 	}
 
 	// The destination router must also be able to consume the piped Producer.
@@ -210,7 +210,7 @@ func TestE2EPipeProducerDifferentWorkerAddresses(t *testing.T) {
 	e2eSendRTPPackets(producer, payloadType, ssrc, 10)
 
 	stats := e2eWaitProducerPackets(t, pipeProducer, 10, 3*time.Second)
-	if stats[0].MimeType != "audio/opus" || stats[0].ByteCount == 0 {
-		t.Errorf("cross-address piped producer stats = %+v, want received opus media", stats[0])
+	if stats.Codec.MimeType != "audio/opus" || stats.Inbound.BytesReceived == 0 {
+		t.Errorf("cross-address piped producer stats = %+v, want received opus media", stats)
 	}
 }

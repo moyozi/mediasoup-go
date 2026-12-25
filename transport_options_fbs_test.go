@@ -3,7 +3,8 @@ package mediasoup
 import (
 	"testing"
 
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	sctptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SCTP/Types"
 )
 
 // TestSctpOptionDefaultsAreTheNodeOnes verifies the default values applied
@@ -83,7 +84,7 @@ func TestSctpOptionDefaultsAreTheNodeOnes(t *testing.T) {
 		)
 	}
 
-	if opts.SctpZeroChecksum != transport.SctpZeroChecksumSCTP_OVER_DTLS {
+	if opts.SctpZeroChecksum != sctptypes.SctpZeroChecksumSCTP_OVER_DTLS {
 		t.Errorf(
 			"SctpZeroChecksum = %v, want SCTP_OVER_DTLS",
 			opts.SctpZeroChecksum,
@@ -149,7 +150,7 @@ func TestSctpOptionOverridesAreHonoured(t *testing.T) {
 		)
 	}
 
-	if opts.SctpZeroChecksum != transport.SctpZeroChecksumTRUSTED_NETWORK {
+	if opts.SctpZeroChecksum != sctptypes.SctpZeroChecksumTRUSTED_NETWORK {
 		t.Errorf("SctpZeroChecksum = %v, want TRUSTED_NETWORK", opts.SctpZeroChecksum)
 	}
 
@@ -161,7 +162,7 @@ func TestSctpOptionOverridesAreHonoured(t *testing.T) {
 // TestSctpOptionNilSctpKeepsGivenOptions verifies that a nil baseSctpOptions
 // keeps the caller provided FBS options untouched (used by DirectTransport).
 func TestSctpOptionNilSctpKeepsGivenOptions(t *testing.T) {
-	given := &transport.OptionsT{MaxSendMessageSize: 262144}
+	given := &rtc.TransportOptionsT{MaxSendMessageSize: 262144}
 
 	opts := buildFbsTransportOptions(true, given, nil)
 
@@ -184,12 +185,12 @@ func TestToFbsSctpZeroChecksum(t *testing.T) {
 	cases := []struct {
 		name  string
 		value SctpZeroChecksum
-		want  transport.SctpZeroChecksum
+		want  sctptypes.SctpZeroChecksum
 	}{
-		{"sctp-over-dtls", SctpOverDtlsZeroChecksum, transport.SctpZeroChecksumSCTP_OVER_DTLS},
-		{"trusted-network", TrustedNetworkZeroChecksum, transport.SctpZeroChecksumTRUSTED_NETWORK},
-		{"none", NoneZeroChecksum, transport.SctpZeroChecksumNONE},
-		{"unknown", SctpZeroChecksum("whatever"), transport.SctpZeroChecksumNONE},
+		{"sctp-over-dtls", SctpOverDtlsZeroChecksum, sctptypes.SctpZeroChecksumSCTP_OVER_DTLS},
+		{"trusted-network", TrustedNetworkZeroChecksum, sctptypes.SctpZeroChecksumTRUSTED_NETWORK},
+		{"none", NoneZeroChecksum, sctptypes.SctpZeroChecksumNONE},
+		{"unknown", SctpZeroChecksum("whatever"), sctptypes.SctpZeroChecksumNONE},
 	}
 
 	for _, c := range cases {

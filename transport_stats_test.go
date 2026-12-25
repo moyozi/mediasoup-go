@@ -3,60 +3,67 @@ package mediasoup
 import (
 	"testing"
 
-	fbsdirecttransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
-	fbspipetransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
-	fbsplaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
-	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
-	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	dtlstypes "github.com/moyozi/mediasoup/internal/FBS/RTC/DTLS/Types"
+	icetypes "github.com/moyozi/mediasoup/internal/FBS/RTC/ICE/Types"
+	sctptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SCTP/Types"
+	transporttypes "github.com/moyozi/mediasoup/internal/FBS/RTC/TransportTypes"
 )
 
-// TestParseBaseTransportStats verifies every field of the FBS Transport.Stats
-// is copied into BaseTransportStats, mirroring parseBaseTransportStats() of the
-// Node.js Transport module.
-func TestParseBaseTransportStats(t *testing.T) {
-	fbsStats := &transport.StatsT{
-		TransportId:              "transport-id",
-		Timestamp:                1234567890,
-		SctpState:                new(fbssctpassociation.SctpStateCONNECTED),
-		BytesReceived:            1,
-		RecvBitrate:              2,
-		BytesSent:                3,
-		SendBitrate:              4,
-		RtpBytesReceived:         5,
-		RtpRecvBitrate:           6,
-		RtpBytesSent:             7,
-		RtpSendBitrate:           8,
-		RtxBytesReceived:         9,
-		RtxRecvBitrate:           10,
-		RtxBytesSent:             11,
-		RtxSendBitrate:           12,
-		ProbationBytesSent:       13,
-		ProbationSendBitrate:     14,
-		AvailableOutgoingBitrate: new(uint64(15)),
-		AvailableIncomingBitrate: new(uint64(16)),
-		MaxIncomingBitrate:       new(uint64(17)),
-		MaxOutgoingBitrate:       new(uint64(18)),
-		MinOutgoingBitrate:       new(uint64(19)),
-		RoundTripTime:            new(float32(20.5)),
+// TestParseTransportStats verifies every field of the FBS TransportStats is
+// copied into TransportStats, mirroring statsFromFbs() of the Node.js
+// fbsConversions module.
+func TestParseTransportStats(t *testing.T) {
+	fbsStats := &rtc.TransportStatsT{
+		Id:                            "transport-id",
+		Timestamp:                     1234567890,
+		PacketsReceived:               100,
+		PacketsSent:                   200,
+		BytesReceived:                 1,
+		BytesSent:                     3,
+		RecvBitrate:                   2,
+		SendBitrate:                   4,
+		RtpBytesReceived:              5,
+		RtpBytesSent:                  7,
+		RecvRtpBitrate:                6,
+		SendRtpBitrate:                8,
+		RetransmittedRtpBytesReceived: 9,
+		RetransmittedRtpBytesSent:     11,
+		RecvRetransmittedRtpBitrate:   10,
+		SendRetransmittedRtpBitrate:   12,
+		ProbationRtpBytesSent:         13,
+		SendProbationRtpBitrate:       14,
+		AvailableOutgoingBitrate:      new(uint64(15)),
+		AvailableIncomingBitrate:      new(uint64(16)),
+		RoundTripTime:                 new(20.5),
+		IceRole:                       new(icetypes.IceRoleCONTROLLED),
+		IceState:                      new(icetypes.IceStateCONNECTED),
+		DtlsState:                     new(dtlstypes.DtlsStateCONNECTED),
+		SctpState:                     new(sctptypes.SctpStateCONNECTED),
+		SelectedTupleChanges:          new(uint32(3)),
+		IceLocalUsernameFragment:      "ufrag",
+		SelectedTupleId:               "tuple-id",
+		DtlsRole:                      "client",
+		TlsVersion:                    "DTLS1.2",
+		DtlsCipher:                    "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+		TlsGroup:                      "X25519",
+		LocalCertificateId:            "local-cert",
+		RemoteCertificateId:           "remote-cert",
+		SrtpCipher:                    "AES_CM_128_HMAC_SHA1_80",
 	}
 
-	stats := parseBaseTransportStats(fbsStats)
+	stats := parseTransportStats(fbsStats)
 
-	if stats.TransportID != "transport-id" {
-		t.Errorf("TransportID = %q, want transport-id", stats.TransportID)
+	if stats.ID != "transport-id" {
+		t.Errorf("ID = %q, want transport-id", stats.ID)
+	}
+
+	if stats.Type != "transport" {
+		t.Errorf("Type = %q, want transport", stats.Type)
 	}
 
 	if stats.Timestamp != 1234567890 {
 		t.Errorf("Timestamp = %d, want 1234567890", stats.Timestamp)
-	}
-
-	if stats.SCTPState == nil {
-		t.Fatal("SCTPState = nil, want connected")
-	}
-
-	if *stats.SCTPState != ConnectedSctpState {
-		t.Errorf("SCTPState = %q, want %q", *stats.SCTPState, ConnectedSctpState)
 	}
 
 	if stats.BytesReceived != 1 || stats.RecvBitrate != 2 ||
@@ -64,17 +71,17 @@ func TestParseBaseTransportStats(t *testing.T) {
 		t.Errorf("bytes/bitrate fields not mapped: %+v", stats)
 	}
 
-	if stats.RTPBytesReceived != 5 || stats.RTPRecvBitrate != 6 ||
-		stats.RTPBytesSent != 7 || stats.RTPSendBitrate != 8 {
+	if stats.RtpBytesReceived != 5 || stats.RecvRtpBitrate != 6 ||
+		stats.RtpBytesSent != 7 || stats.SendRtpBitrate != 8 {
 		t.Errorf("rtp fields not mapped: %+v", stats)
 	}
 
-	if stats.RTXBytesReceived != 9 || stats.RTXRecvBitrate != 10 ||
-		stats.RTXBytesSent != 11 || stats.RTXSendBitrate != 12 {
+	if stats.RetransmittedRtpBytesReceived != 9 || stats.RecvRetransmittedRtpBitrate != 10 ||
+		stats.RetransmittedRtpBytesSent != 11 || stats.SendRetransmittedRtpBitrate != 12 {
 		t.Errorf("rtx fields not mapped: %+v", stats)
 	}
 
-	if stats.ProbationBytesSent != 13 || stats.ProbationSendBitrate != 14 {
+	if stats.ProbationRtpBytesSent != 13 || stats.SendProbationRtpBitrate != 14 {
 		t.Errorf("probation fields not mapped: %+v", stats)
 	}
 
@@ -86,34 +93,63 @@ func TestParseBaseTransportStats(t *testing.T) {
 		t.Errorf("AvailableIncomingBitrate = %v, want 16", stats.AvailableIncomingBitrate)
 	}
 
-	if stats.MaxIncomingBitrate == nil || *stats.MaxIncomingBitrate != 17 {
-		t.Errorf("MaxIncomingBitrate = %v, want 17", stats.MaxIncomingBitrate)
+	if stats.RoundTripTime == nil || *stats.RoundTripTime != 20.5 {
+		t.Errorf("RoundTripTime = %v, want 20.5", stats.RoundTripTime)
 	}
 
-	if stats.MaxOutgoingBitrate == nil || *stats.MaxOutgoingBitrate != 18 {
-		t.Errorf("MaxOutgoingBitrate = %v, want 18", stats.MaxOutgoingBitrate)
+	if stats.SelectedTupleChanges == nil || *stats.SelectedTupleChanges != 3 {
+		t.Errorf("SelectedTupleChanges = %v, want 3", stats.SelectedTupleChanges)
 	}
 
-	if stats.MinOutgoingBitrate == nil || *stats.MinOutgoingBitrate != 19 {
-		t.Errorf("MinOutgoingBitrate = %v, want 19", stats.MinOutgoingBitrate)
+	if stats.IceRole == nil || *stats.IceRole != ControlledIceRole {
+		t.Errorf("IceRole = %v, want %q", *stats.IceRole, ControlledIceRole)
 	}
 
-	if stats.RoundTripTime == nil {
-		t.Fatal("RoundTripTime = nil, want 20.5")
+	if stats.IceState == nil || *stats.IceState != ConnectedIceState {
+		t.Errorf("IceState = %v, want %q", *stats.IceState, ConnectedIceState)
 	}
 
-	if *stats.RoundTripTime != 20.5 {
-		t.Errorf("RoundTripTime = %v, want 20.5", *stats.RoundTripTime)
+	if stats.DtlsState == nil || *stats.DtlsState != ConnectedDtlsState {
+		t.Errorf("DtlsState = %v, want %q", *stats.DtlsState, ConnectedDtlsState)
+	}
+
+	if stats.SctpState == nil || *stats.SctpState != ConnectedSctpState {
+		t.Errorf("SctpState = %v, want %q", *stats.SctpState, ConnectedSctpState)
+	}
+
+	if stats.IceLocalUsernameFragment == nil || *stats.IceLocalUsernameFragment != "ufrag" {
+		t.Errorf("IceLocalUsernameFragment = %v, want ufrag", stats.IceLocalUsernameFragment)
+	}
+
+	if stats.SelectedTupleID == nil || *stats.SelectedTupleID != "tuple-id" {
+		t.Errorf("SelectedTupleID = %v, want tuple-id", stats.SelectedTupleID)
+	}
+
+	if stats.SrtpCipher == nil || *stats.SrtpCipher != "AES_CM_128_HMAC_SHA1_80" {
+		t.Errorf("SrtpCipher = %v, want AES_CM_128_HMAC_SHA1_80", stats.SrtpCipher)
 	}
 }
 
-// TestParseBaseTransportStatsWithNilOptionals verifies that optional fields
-// are left nil when absent in the FBS table.
-func TestParseBaseTransportStatsWithNilOptionals(t *testing.T) {
-	stats := parseBaseTransportStats(&transport.StatsT{TransportId: "id"})
+// TestParseTransportStatsWithNilOptionals verifies that optional fields are
+// left nil when absent in the FBS table, and that an empty string is not
+// turned into a pointer.
+func TestParseTransportStatsWithNilOptionals(t *testing.T) {
+	stats := parseTransportStats(&rtc.TransportStatsT{Id: "id"})
 
-	if stats.SCTPState != nil {
-		t.Errorf("SCTPState = %v, want nil", stats.SCTPState)
+	if stats.IceRole != nil {
+		t.Errorf("IceRole = %v, want nil", stats.IceRole)
+	}
+
+	if stats.IceState != nil {
+		t.Errorf("IceState = %v, want nil", stats.IceState)
+	}
+
+	if stats.DtlsState != nil {
+		t.Errorf("DtlsState = %v, want nil", stats.DtlsState)
+	}
+
+	if stats.SctpState != nil {
+		t.Errorf("SctpState = %v, want nil", stats.SctpState)
 	}
 
 	if stats.RoundTripTime != nil {
@@ -123,27 +159,26 @@ func TestParseBaseTransportStatsWithNilOptionals(t *testing.T) {
 	if stats.AvailableOutgoingBitrate != nil {
 		t.Errorf("AvailableOutgoingBitrate = %v, want nil", stats.AvailableOutgoingBitrate)
 	}
-}
 
-// TestParseBaseTransportStatsNilStats verifies the nil safety of
-// parseBaseTransportStats().
-func TestParseBaseTransportStatsNilStats(t *testing.T) {
-	stats := parseBaseTransportStats(nil)
+	// An empty FBS string must not become a non-nil pointer to "".
+	if stats.DtlsRole != nil {
+		t.Errorf("DtlsRole = %v, want nil for an empty string", *stats.DtlsRole)
+	}
 
-	if stats.TransportID != "" {
-		t.Errorf("TransportID = %q, want empty", stats.TransportID)
+	if stats.IceLocalUsernameFragment != nil {
+		t.Errorf("IceLocalUsernameFragment = %v, want nil", *stats.IceLocalUsernameFragment)
 	}
 }
 
 // TestToTransportTuple verifies the FBS Tuple to TransportTuple conversion,
 // including the deprecated localIp mirrored from localAddress.
 func TestToTransportTuple(t *testing.T) {
-	tuple := toTransportTuple(&transport.TupleT{
+	tuple := toTransportTuple(&rtc.TransportTupleT{
 		LocalAddress: "10.0.0.1",
 		LocalPort:    44444,
 		RemoteIp:     "10.0.0.2",
-		RemotePort:   55555,
-		Protocol:     transport.ProtocolUDP,
+		RemotePort:   new(uint16(55555)),
+		Protocol:     transporttypes.ProtocolUDP,
 	})
 
 	if tuple == nil {
@@ -175,145 +210,53 @@ func TestToTransportTuple(t *testing.T) {
 	}
 }
 
-// TestParseWebRtcTransportGetStatsResponse verifies the WebRtcTransport stats
-// parsing, mirroring the Node.js WebRtcTransport parseGetStatsResponse().
-func TestParseWebRtcTransportGetStatsResponse(t *testing.T) {
-	stat := parseWebRtcTransportGetStatsResponse(&fbswebrtctransport.GetStatsResponseT{
-		Base:     &transport.StatsT{TransportId: "webrtc-id"},
-		IceRole:  fbswebrtctransport.IceRoleCONTROLLED,
-		IceState: fbswebrtctransport.IceStateCONNECTED,
-		IceSelectedTuple: &transport.TupleT{
-			LocalAddress: "10.0.0.1",
-			LocalPort:    44444,
-			RemoteIp:     "10.0.0.2",
-			RemotePort:   55555,
-			Protocol:     transport.ProtocolUDP,
+// TestStatsFromFbsDispatchesOnUnionTag verifies that statsFromFbs() picks the
+// parser from the StatsCollectorStatsData union tag and skips members it does
+// not know, like the Node.js client does.
+func TestStatsFromFbsDispatchesOnUnionTag(t *testing.T) {
+	response := &rtc.StatsCollectorGetStatsResponseT{
+		Stats: []*rtc.StatsCollectorStatsT{
+			{
+				Data: &rtc.StatsCollectorStatsDataT{
+					Type:  rtc.StatsCollectorStatsDataTransportStats,
+					Value: &rtc.TransportStatsT{Id: "transport-id"},
+				},
+			},
+			{
+				Data: &rtc.StatsCollectorStatsDataT{
+					Type:  rtc.StatsCollectorStatsDataTransportTupleStats,
+					Value: &rtc.TransportTupleStatsT{Id: "tuple-id"},
+				},
+			},
+			// A nil entry and an unknown member must be skipped, not panic.
+			nil,
+			{
+				Data: &rtc.StatsCollectorStatsDataT{
+					Type:  rtc.StatsCollectorStatsDataNONE,
+					Value: nil,
+				},
+			},
 		},
-		DtlsState: fbswebrtctransport.DtlsStateCONNECTED,
-	})
-
-	if stat.Type != "webrtc-transport" {
-		t.Errorf("Type = %q, want webrtc-transport", stat.Type)
 	}
 
-	if stat.TransportID != "webrtc-id" {
-		t.Errorf("TransportID = %q, want webrtc-id", stat.TransportID)
+	stats := statsFromFbs(response)
+
+	if len(stats) != 2 {
+		t.Fatalf("statsFromFbs() = %d entries, want 2", len(stats))
 	}
 
-	if stat.IceRole != "controlled" {
-		t.Errorf("IceRole = %q, want controlled", stat.IceRole)
+	if transport, ok := stats[0].(TransportStats); !ok || transport.ID != "transport-id" {
+		t.Errorf("stats[0] = %+v, want a TransportStats with id transport-id", stats[0])
 	}
 
-	if stat.IceState != ConnectedIceState {
-		t.Errorf("IceState = %q, want %q", stat.IceState, ConnectedIceState)
-	}
-
-	if stat.DtlsState != ConnectedDtlsState {
-		t.Errorf("DtlsState = %q, want %q", stat.DtlsState, ConnectedDtlsState)
-	}
-
-	if stat.IceSelectedTuple == nil || stat.IceSelectedTuple.LocalPort != 44444 {
-		t.Errorf("IceSelectedTuple = %+v, want local port 44444", stat.IceSelectedTuple)
+	if tuple, ok := stats[1].(TupleStats); !ok || tuple.ID != "tuple-id" {
+		t.Errorf("stats[1] = %+v, want a TupleStats with id tuple-id", stats[1])
 	}
 }
 
-// TestParseWebRtcTransportGetStatsResponseWithoutSelectedTuple verifies that a
-// missing iceSelectedTuple stays nil.
-func TestParseWebRtcTransportGetStatsResponseWithoutSelectedTuple(t *testing.T) {
-	stat := parseWebRtcTransportGetStatsResponse(&fbswebrtctransport.GetStatsResponseT{})
-
-	if stat.IceSelectedTuple != nil {
-		t.Errorf("IceSelectedTuple = %+v, want nil", stat.IceSelectedTuple)
-	}
-}
-
-// TestParsePlainTransportGetStatsResponse verifies the PlainTransport stats
-// parsing.
-func TestParsePlainTransportGetStatsResponse(t *testing.T) {
-	stat := parsePlainTransportGetStatsResponse(&fbsplaintransport.GetStatsResponseT{
-		Base:    &transport.StatsT{TransportId: "plain-id"},
-		RtcpMux: true,
-		Comedia: true,
-		Tuple: &transport.TupleT{
-			LocalAddress: "10.0.0.1",
-			LocalPort:    44444,
-			Protocol:     transport.ProtocolUDP,
-		},
-		RtcpTuple: &transport.TupleT{
-			LocalAddress: "10.0.0.1",
-			LocalPort:    44445,
-			Protocol:     transport.ProtocolUDP,
-		},
-	})
-
-	if stat.Type != "plain-rtp-transport" {
-		t.Errorf("Type = %q, want plain-rtp-transport", stat.Type)
-	}
-
-	if !stat.RTCPMux || !stat.Comedia {
-		t.Errorf("rtcpMux/comedia = %v/%v, want true/true", stat.RTCPMux, stat.Comedia)
-	}
-
-	if stat.Tuple.LocalPort != 44444 {
-		t.Errorf("Tuple.LocalPort = %d, want 44444", stat.Tuple.LocalPort)
-	}
-
-	if stat.RTCPTuple == nil || stat.RTCPTuple.LocalPort != 44445 {
-		t.Errorf("RTCPTuple = %+v, want local port 44445", stat.RTCPTuple)
-	}
-}
-
-// TestParsePlainTransportGetStatsResponseWithoutRtcpTuple verifies that a
-// missing rtcpTuple stays nil.
-func TestParsePlainTransportGetStatsResponseWithoutRtcpTuple(t *testing.T) {
-	stat := parsePlainTransportGetStatsResponse(&fbsplaintransport.GetStatsResponseT{})
-
-	if stat.RTCPTuple != nil {
-		t.Errorf("RTCPTuple = %+v, want nil", stat.RTCPTuple)
-	}
-}
-
-// TestParsePipeTransportGetStatsResponse verifies the PipeTransport stats
-// parsing.
-func TestParsePipeTransportGetStatsResponse(t *testing.T) {
-	stat := parsePipeTransportGetStatsResponse(&fbspipetransport.GetStatsResponseT{
-		Base: &transport.StatsT{TransportId: "pipe-id"},
-		Tuple: &transport.TupleT{
-			LocalAddress: "10.0.0.1",
-			LocalPort:    44444,
-			Protocol:     transport.ProtocolUDP,
-		},
-	})
-
-	if stat.Type != "pipe-transport" {
-		t.Errorf("Type = %q, want pipe-transport", stat.Type)
-	}
-
-	if stat.TransportID != "pipe-id" {
-		t.Errorf("TransportID = %q, want pipe-id", stat.TransportID)
-	}
-
-	if stat.Tuple.LocalPort != 44444 {
-		t.Errorf("Tuple.LocalPort = %d, want 44444", stat.Tuple.LocalPort)
-	}
-}
-
-// TestParseDirectTransportGetStatsResponse verifies the DirectTransport stats
-// parsing.
-func TestParseDirectTransportGetStatsResponse(t *testing.T) {
-	stat := parseDirectTransportGetStatsResponse(&fbsdirecttransport.GetStatsResponseT{
-		Base: &transport.StatsT{TransportId: "direct-id", SendBitrate: 42},
-	})
-
-	if stat.Type != "direct-transport" {
-		t.Errorf("Type = %q, want direct-transport", stat.Type)
-	}
-
-	if stat.TransportID != "direct-id" {
-		t.Errorf("TransportID = %q, want direct-id", stat.TransportID)
-	}
-
-	if stat.SendBitrate != 42 {
-		t.Errorf("SendBitrate = %d, want 42", stat.SendBitrate)
+// TestStatsFromFbsNilResponse verifies the nil safety of statsFromFbs().
+func TestStatsFromFbsNilResponse(t *testing.T) {
+	if got := statsFromFbs(nil); got != nil {
+		t.Errorf("statsFromFbs(nil) = %v, want nil", got)
 	}
 }

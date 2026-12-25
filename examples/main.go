@@ -301,7 +301,8 @@ func (s *scenario) webRtcServerAndTransport() {
 	must(transportDump.ID == transport.ID(), "WebRtcTransport Dump ID = %q", transportDump.ID)
 	stats, err := transport.GetStats()
 	mustErr(err, "WebRtcTransport.GetStats")
-	must(len(stats) == 1 && stats[0].Type == "webrtc-transport", "WebRtcTransport stats = %+v", stats)
+	_, isTransportStats := firstStatOf[mediasoup.TransportStats](stats)
+	must(isTransportStats, "WebRtcTransport stats = %+v", stats)
 
 	serverDump, err = server.Dump()
 	mustErr(err, "webRtcServer.Dump(after transport)")
@@ -422,7 +423,7 @@ func (s *scenario) producerConsumer() {
 
 	consumerDump, err := consumer.Dump()
 	mustErr(err, "consumer.Dump")
-	must(consumerDump != nil && consumerDump.GetType() == string(mediasoup.SimpleConsumerType),
+	must(consumerDump.GetType() == string(mediasoup.SimpleConsumerType),
 		"consumer Dump = %+v", consumerDump)
 	_, err = consumer.GetStats()
 	mustErr(err, "consumer.GetStats")
@@ -570,7 +571,8 @@ func (s *scenario) directTransport() {
 	mustErr(waitProducerPackets(producer, 5, 2*time.Second), "wait direct producer packets")
 	stats, err := producer.GetStats()
 	mustErr(err, "direct producer.GetStats")
-	must(len(stats) > 0 && stats[0].PacketCount >= 5 && stats[0].ByteCount > 0,
+	inbound, ok := firstStatOf[mediasoup.InboundRtpStats](stats)
+	must(ok && inbound.PacketsReceived >= 5 && inbound.BytesReceived > 0,
 		"direct producer stats = %+v", stats)
 
 	// 一个最小的 RTCP Receiver Report：version 2, RR, length 1, SSRC 0。
@@ -581,7 +583,8 @@ func (s *scenario) directTransport() {
 	must(dump.ID == direct.ID(), "DirectTransport Dump ID = %q", dump.ID)
 	directStats, err := direct.GetStats()
 	mustErr(err, "DirectTransport.GetStats")
-	must(len(directStats) > 0 && directStats[0].BytesReceived > 0,
+	transportStats, ok := firstStatOf[mediasoup.TransportStats](directStats)
+	must(ok && transportStats.BytesReceived > 0,
 		"DirectTransport stats = %+v", directStats)
 }
 
@@ -634,7 +637,8 @@ func (s *scenario) plainTransport() {
 	mustErr(waitProducerPackets(producer, 5, 2*time.Second), "wait plain producer packets")
 	stats, err := producer.GetStats()
 	mustErr(err, "plain producer.GetStats")
-	must(len(stats) > 0 && stats[0].PacketCount >= 5 && stats[0].ByteCount > 0,
+	plainInbound, ok := firstStatOf[mediasoup.InboundRtpStats](stats)
+	must(ok && plainInbound.PacketsReceived >= 5 && plainInbound.BytesReceived > 0,
 		"plain producer stats = %+v", stats)
 
 	mustErr(waitFor(time.Second, "PlainTransport learns remote tuple", func() bool {
@@ -909,7 +913,7 @@ func rtpPacket(
 }
 
 func waitProducerPackets(producer mediasoup.Producer, minPackets int, timeout time.Duration) error {
-	var last []mediasoup.ProducerStat
+	var last []any
 	err := waitFor(timeout, fmt.Sprintf("producer packet count >= %d", minPackets), func() bool {
 		stats, err := producer.GetStats()
 		if err != nil {
@@ -917,7 +921,8 @@ func waitProducerPackets(producer mediasoup.Producer, minPackets int, timeout ti
 		}
 		last = stats
 		for _, stat := range stats {
-			if int(stat.PacketCount) >= minPackets {
+			if inbound, ok := stat.(mediasoup.InboundRtpStats); ok &&
+				int(inbound.PacketsReceived) >= minPackets {
 				return true
 			}
 		}
@@ -949,6 +954,22 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// firstStatOf returns the first stat of type T in the list getStats() returned.
+//
+// Since 3.40 getStats() answers with a list of tagged stats objects whose
+// members and order are decided by the worker, so a caller must not index
+// stats[0] expecting a given type: it filters on the concrete type instead, the
+// same way the Node.js client uses instanceof.
+func firstStatOf[T any](stats []any) (T, bool) {
+	var zero T
+	for _, stat := range stats {
+		if typed, ok := stat.(T); ok {
+			return typed, true
+		}
+	}
+	return zero, false
 }
 
 func must(condition bool, format string, args ...any) {

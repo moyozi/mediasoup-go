@@ -3,21 +3,19 @@ package mediasoup
 import (
 	"testing"
 
-	common "github.com/moyozi/mediasoup/internal/FBS/Common"
-	fbsconsumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
-	fbsproducer "github.com/moyozi/mediasoup/internal/FBS/Producer"
-	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
-	fbsrtstream "github.com/moyozi/mediasoup/internal/FBS/RtpStream"
-	fbsrtxstream "github.com/moyozi/mediasoup/internal/FBS/RtxStream"
-	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
-	sctpparameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	consumertypes "github.com/moyozi/mediasoup/internal/FBS/RTC/ConsumerTypes"
+	producertypes "github.com/moyozi/mediasoup/internal/FBS/RTC/ProducerTypes"
+	rtp "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP"
+	rtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP/Types"
+	sctptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SCTP/Types"
+	transporttypes "github.com/moyozi/mediasoup/internal/FBS/RTC/TransportTypes"
 )
 
 // newFbsRtpStreamDump builds a RtpStream.DumpT with the given ssrc/rid.
-func newFbsRtpStreamDump(ssrc uint32, rid string) *fbsrtstream.DumpT {
-	return &fbsrtstream.DumpT{
-		Params: &fbsrtstream.ParamsT{
+func newFbsRtpStreamDump(ssrc uint32, rid string) *rtp.RtpStreamDumpT {
+	return &rtp.RtpStreamDumpT{
+		Params: &rtp.RtpStreamParamsT{
 			EncodingIdx: 1,
 			Ssrc:        ssrc,
 			PayloadType: 111,
@@ -54,9 +52,6 @@ func TestParseRtpStream(t *testing.T) {
 		t.Errorf("rtp stream params not mapped: %+v", stream.Params)
 	}
 
-	if stream.RTXStream != nil {
-		t.Errorf("RTXStream = %+v, want nil", stream.RTXStream)
-	}
 }
 
 // TestParseRtpStreamEmptyRid verifies an empty rid becomes nil, as in Node.js
@@ -69,79 +64,39 @@ func TestParseRtpStreamEmptyRid(t *testing.T) {
 	}
 }
 
-// TestParseRtpStreamWithRtxStream verifies the RTX stream is parsed.
-func TestParseRtpStreamWithRtxStream(t *testing.T) {
-	dump := newFbsRtpStreamDump(1111, "r0")
-	dump.RtxStream = &fbsrtxstream.RtxDumpT{
-		Params: &fbsrtxstream.ParamsT{
-			Ssrc:        2222,
-			PayloadType: 112,
-			MimeType:    "video/rtx",
-			ClockRate:   90000,
-			Rrid:        "r0",
-			Cname:       "cname",
-		},
-	}
-
-	stream := parseRtpStream(dump)
-
-	if stream.RTXStream == nil {
-		t.Fatal("RTXStream = nil, want a dump")
-	}
-
-	if stream.RTXStream.Params.SSRC != 2222 {
-		t.Errorf("RTX ssrc = %d, want 2222", stream.RTXStream.Params.SSRC)
-	}
-
-	if stream.RTXStream.Params.RRID == nil || *stream.RTXStream.Params.RRID != "r0" {
-		t.Errorf("RTX rrid = %v, want r0", stream.RTXStream.Params.RRID)
-	}
-}
-
-// TestParseRtxStreamEmptyRrid verifies an empty rrid becomes nil.
-func TestParseRtxStreamEmptyRrid(t *testing.T) {
-	stream := parseRtxStream(&fbsrtxstream.RtxDumpT{
-		Params: &fbsrtxstream.ParamsT{Rrid: ""},
-	})
-
-	if stream.Params.RRID != nil {
-		t.Errorf("RRID = %v, want nil for empty rrid", stream.Params.RRID)
-	}
-}
-
 // TestParseRtpParameters verifies parseRtpParameters() against the Node.js
 // one.
 func TestParseRtpParameters(t *testing.T) {
-	params := parseRtpParameters(&rtpparameters.RtpParametersT{
+	params := parseRtpParameters(&rtptypes.RtpParametersT{
 		Mid: "0",
-		Codecs: []*rtpparameters.RtpCodecParametersT{
+		Codecs: []*rtptypes.RtpCodecParametersT{
 			{
 				MimeType:    "video/VP8",
 				PayloadType: 111,
 				ClockRate:   90000,
 				Channels:    new(byte(2)),
-				Parameters: []*rtpparameters.ParameterT{
+				Parameters: []*rtptypes.KeyValueParametersEntryT{
 					{
-						Name: "x-google-start-bitrate",
-						Value: &rtpparameters.ValueT{
-							Type:  rtpparameters.ValueInteger32,
-							Value: &rtpparameters.Integer32T{Value: 1000},
+						Key: "x-google-start-bitrate",
+						Value: &rtptypes.KeyValueParametersValueT{
+							Type:  rtptypes.KeyValueParametersValueKeyValueParametersInteger,
+							Value: &rtptypes.KeyValueParametersIntegerT{Value: 1000},
 						},
 					},
 				},
-				RtcpFeedback: []*rtpparameters.RtcpFeedbackT{
+				RtcpFeedback: []*rtptypes.RtcpFeedbackT{
 					{Type: "nack"},
 					{Type: "nack", Parameter: "pli"},
 				},
 			},
 		},
-		HeaderExtensions: []*rtpparameters.RtpHeaderExtensionParametersT{
-			{Uri: rtpparameters.RtpHeaderExtensionUriMid, Id: 1, Encrypt: false},
+		HeaderExtensions: []*rtptypes.RtpHeaderExtensionParametersT{
+			{Uri: rtptypes.RtpHeaderExtensionUriTypeMID, Id: 1, Encrypt: false},
 		},
-		Encodings: []*rtpparameters.RtpEncodingParametersT{
+		Encodings: []*rtptypes.RtpEncodingParametersT{
 			{Ssrc: new(uint32(1111)), Rid: "r0", Dtx: true},
 		},
-		Rtcp: &rtpparameters.RtcpParametersT{Cname: "cname", ReducedSize: true},
+		Rtcp: &rtptypes.RtcpParametersT{Cname: "cname", ReducedSize: true},
 		Msid: "msid",
 	})
 
@@ -210,30 +165,30 @@ func TestParseRtpParameters(t *testing.T) {
 // TestParseParameters verifies the Value union parsing, which after the fbs
 // sync only holds Integer32, Double and String.
 func TestParseParameters(t *testing.T) {
-	parameters := parseParameters([]*rtpparameters.ParameterT{
+	parameters := parseParameters([]*rtptypes.KeyValueParametersEntryT{
 		{
-			Name: "int",
-			Value: &rtpparameters.ValueT{
-				Type:  rtpparameters.ValueInteger32,
-				Value: &rtpparameters.Integer32T{Value: 7},
+			Key: "int",
+			Value: &rtptypes.KeyValueParametersValueT{
+				Type:  rtptypes.KeyValueParametersValueKeyValueParametersInteger,
+				Value: &rtptypes.KeyValueParametersIntegerT{Value: 7},
 			},
 		},
 		{
-			Name: "double",
-			Value: &rtpparameters.ValueT{
-				Type:  rtpparameters.ValueDouble,
-				Value: &rtpparameters.DoubleT{Value: 1.5},
+			Key: "double",
+			Value: &rtptypes.KeyValueParametersValueT{
+				Type:  rtptypes.KeyValueParametersValueKeyValueParametersDouble,
+				Value: &rtptypes.KeyValueParametersDoubleT{Value: 1.5},
 			},
 		},
 		{
-			Name: "string",
-			Value: &rtpparameters.ValueT{
-				Type:  rtpparameters.ValueString,
-				Value: &rtpparameters.StringT{Value: "abc"},
+			Key: "string",
+			Value: &rtptypes.KeyValueParametersValueT{
+				Type:  rtptypes.KeyValueParametersValueKeyValueParametersString,
+				Value: &rtptypes.KeyValueParametersStringT{Value: "abc"},
 			},
 		},
 		nil,
-		{Name: "empty"},
+		{Key: "empty"},
 	})
 
 	if len(parameters) != 3 {
@@ -253,208 +208,172 @@ func TestParseParameters(t *testing.T) {
 	}
 }
 
-// TestParseConsumerDumpResponseSimple verifies the SIMPLE Consumer dump parsing.
-func TestParseConsumerDumpResponseSimple(t *testing.T) {
-	dump := parseConsumerDumpResponse(&fbsconsumer.DumpResponseT{
-		Data: &fbsconsumer.ConsumerDumpT{
-			Base: &fbsconsumer.BaseConsumerDumpT{
-				Id:                         "consumer-id",
-				Type:                       rtpparameters.TypeSIMPLE,
-				ProducerId:                 "producer-id",
-				Kind:                       rtpparameters.MediaKindAUDIO,
-				Paused:                     true,
-				Priority:                   1,
-				SupportedCodecPayloadTypes: []byte{111, 112},
-				TraceEventTypes: []fbsconsumer.TraceEventType{
-					fbsconsumer.TraceEventTypeKEYFRAME,
-					fbsconsumer.TraceEventTypePLI,
-				},
-			},
-			RtpStreams: []*fbsrtstream.DumpT{newFbsRtpStreamDump(1111, "r0")},
+// TestParseConsumerDumpResponse verifies the Consumer dump parsing.
+//
+// Since 3.40 the schema has a single ConsumerDump table carrying every field
+// (the pre-3.40 one had a table per consumer type), so there is one result type
+// and the consumer type is just a field.
+func TestParseConsumerDumpResponse(t *testing.T) {
+	dump := parseConsumerDumpResponse(&rtc.ConsumerDumpT{
+		Id:                         "consumer-id",
+		Type:                       rtptypes.RtpParametersTypeSIMPLE,
+		ProducerId:                 "producer-id",
+		Kind:                       rtptypes.MediaKindAUDIO,
+		Paused:                     true,
+		Priority:                   1,
+		SupportedCodecPayloadTypes: []byte{111, 112},
+		TraceEventTypes: []consumertypes.TraceEventType{
+			consumertypes.TraceEventTypeKEYFRAME,
+			consumertypes.TraceEventTypePLI,
 		},
+		RtpStreams: []*rtp.RtpStreamDumpT{newFbsRtpStreamDump(1111, "r0")},
 	})
 
-	simple, ok := dump.(SimpleConsumerDump)
-	if !ok {
-		t.Fatalf("parseConsumerDumpResponse() = %T, want SimpleConsumerDump", dump)
+	if dump.Type != "simple" {
+		t.Errorf("Type = %q, want simple", dump.Type)
 	}
 
-	if simple.Type != "simple" {
-		t.Errorf("Type = %q, want simple", simple.Type)
+	if dump.ID != "consumer-id" {
+		t.Errorf("ID = %q, want consumer-id", dump.ID)
 	}
 
-	if simple.ID != "consumer-id" {
-		t.Errorf("ID = %q, want consumer-id", simple.ID)
+	if dump.ProducerID != "producer-id" {
+		t.Errorf("ProducerID = %q, want producer-id", dump.ProducerID)
 	}
 
-	if simple.Kind != AudioMediaKind {
-		t.Errorf("Kind = %q, want %q", simple.Kind, AudioMediaKind)
+	if dump.Kind != AudioMediaKind {
+		t.Errorf("Kind = %q, want %q", dump.Kind, AudioMediaKind)
 	}
 
-	if !simple.Paused {
+	if !dump.Paused {
 		t.Error("Paused = false, want true")
 	}
 
-	if simple.Priority != 1 {
-		t.Errorf("Priority = %d, want 1", simple.Priority)
+	if dump.Priority != 1 {
+		t.Errorf("Priority = %d, want 1", dump.Priority)
 	}
 
-	if len(simple.SupportedCodecPayloadTypes) != 2 ||
-		simple.SupportedCodecPayloadTypes[0] != 111 {
+	if len(dump.SupportedCodecPayloadTypes) != 2 ||
+		dump.SupportedCodecPayloadTypes[0] != 111 {
 		t.Errorf(
 			"SupportedCodecPayloadTypes = %v, want [111 112]",
-			simple.SupportedCodecPayloadTypes,
+			dump.SupportedCodecPayloadTypes,
 		)
 	}
 
-	if len(simple.TraceEventTypes) != 2 ||
-		simple.TraceEventTypes[0] != "keyframe" ||
-		simple.TraceEventTypes[1] != "pli" {
-		t.Errorf("TraceEventTypes = %v, want [keyframe pli]", simple.TraceEventTypes)
+	if len(dump.TraceEventTypes) != 2 ||
+		dump.TraceEventTypes[0] != "keyframe" ||
+		dump.TraceEventTypes[1] != "pli" {
+		t.Errorf("TraceEventTypes = %v, want [keyframe pli]", dump.TraceEventTypes)
 	}
 
-	if simple.RTPStream.Params.SSRC != 1111 {
-		t.Errorf("RTPStream.SSRC = %d, want 1111", simple.RTPStream.Params.SSRC)
+	if len(dump.RTPStreams) != 1 || dump.RTPStreams[0].Params.SSRC != 1111 {
+		t.Errorf("RTPStreams = %+v, want one stream with SSRC 1111", dump.RTPStreams)
 	}
 }
 
-// TestParseConsumerDumpResponseSimulcast verifies the SIMULCAST Consumer dump
-// parsing, including the layers fields.
+// TestParseConsumerDumpResponseSimulcast verifies the simulcast fields.
 func TestParseConsumerDumpResponseSimulcast(t *testing.T) {
-	preferred := int16(2)
-	target := int16(1)
-	current := int16(0)
-	preferredTemporal := int16(2)
-	targetTemporal := int16(1)
-	currentTemporal := int16(0)
-
-	dump := parseConsumerDumpResponse(&fbsconsumer.DumpResponseT{
-		Data: &fbsconsumer.ConsumerDumpT{
-			Base: &fbsconsumer.BaseConsumerDumpT{
-				Id:   "consumer-id",
-				Type: rtpparameters.TypeSIMULCAST,
-				Kind: rtpparameters.MediaKindVIDEO,
-			},
-			RtpStreams:             []*fbsrtstream.DumpT{newFbsRtpStreamDump(1111, "")},
-			PreferredSpatialLayer:  &preferred,
-			TargetSpatialLayer:     &target,
-			CurrentSpatialLayer:    &current,
-			PreferredTemporalLayer: &preferredTemporal,
-			TargetTemporalLayer:    &targetTemporal,
-			CurrentTemporalLayer:   &currentTemporal,
-		},
+	dump := parseConsumerDumpResponse(&rtc.ConsumerDumpT{
+		Id:                     "consumer-id",
+		Type:                   rtptypes.RtpParametersTypeSIMULCAST,
+		Kind:                   rtptypes.MediaKindVIDEO,
+		RtpStreams:             []*rtp.RtpStreamDumpT{newFbsRtpStreamDump(1111, "")},
+		PreferredSpatialLayer:  2,
+		TargetSpatialLayer:     1,
+		CurrentSpatialLayer:    0,
+		PreferredTemporalLayer: 2,
+		TargetTemporalLayer:    1,
+		CurrentTemporalLayer:   0,
 	})
 
-	simulcast, ok := dump.(SimulcastConsumerDump)
-	if !ok {
-		t.Fatalf("parseConsumerDumpResponse() = %T, want SimulcastConsumerDump", dump)
+	if dump.Type != "simulcast" {
+		t.Errorf("Type = %q, want simulcast", dump.Type)
 	}
 
-	if simulcast.Type != "simulcast" {
-		t.Errorf("Type = %q, want simulcast", simulcast.Type)
+	if dump.PreferredSpatialLayer != 2 || dump.TargetSpatialLayer != 1 ||
+		dump.CurrentSpatialLayer != 0 {
+		t.Errorf("spatial layers not mapped: %+v", dump)
 	}
 
-	if simulcast.PreferredSpatialLayer != 2 || simulcast.TargetSpatialLayer != 1 ||
-		simulcast.CurrentSpatialLayer != 0 {
-		t.Errorf("spatial layers not mapped: %+v", simulcast)
-	}
-
-	if simulcast.PreferredTemporalLayer != 2 || simulcast.TargetTemporalLayer != 1 ||
-		simulcast.CurrentTemporalLayer != 0 {
-		t.Errorf("temporal layers not mapped: %+v", simulcast)
+	if dump.PreferredTemporalLayer != 2 || dump.TargetTemporalLayer != 1 ||
+		dump.CurrentTemporalLayer != 0 {
+		t.Errorf("temporal layers not mapped: %+v", dump)
 	}
 }
 
-// TestParseConsumerDumpResponseSvcIsSimulcastWithType verifies that an SVC dump
-// is a Simulcast one with the "svc" type, as in Node.js.
-func TestParseConsumerDumpResponseSvcIsSimulcastWithType(t *testing.T) {
-	dump := parseConsumerDumpResponse(&fbsconsumer.DumpResponseT{
-		Data: &fbsconsumer.ConsumerDumpT{
-			Base: &fbsconsumer.BaseConsumerDumpT{
-				Id:   "consumer-id",
-				Type: rtpparameters.TypeSVC,
-				Kind: rtpparameters.MediaKindVIDEO,
-			},
-		},
+// TestParseConsumerDumpResponseSvcType verifies an SVC dump reports the "svc"
+// consumer type, as in Node.js.
+func TestParseConsumerDumpResponseSvcType(t *testing.T) {
+	dump := parseConsumerDumpResponse(&rtc.ConsumerDumpT{
+		Id:   "consumer-id",
+		Type: rtptypes.RtpParametersTypeSVC,
+		Kind: rtptypes.MediaKindVIDEO,
 	})
 
-	simulcast, ok := dump.(SimulcastConsumerDump)
-	if !ok {
-		t.Fatalf("parseConsumerDumpResponse() = %T, want SimulcastConsumerDump", dump)
-	}
-
-	if simulcast.Type != "svc" {
-		t.Errorf("Type = %q, want svc", simulcast.Type)
+	if dump.Type != "svc" {
+		t.Errorf("Type = %q, want svc", dump.Type)
 	}
 }
 
-// TestParseConsumerDumpResponsePipe verifies the PIPE Consumer dump parsing.
+// TestParseConsumerDumpResponsePipe verifies the pipe Consumer dump parsing.
 func TestParseConsumerDumpResponsePipe(t *testing.T) {
-	dump := parseConsumerDumpResponse(&fbsconsumer.DumpResponseT{
-		Data: &fbsconsumer.ConsumerDumpT{
-			Base: &fbsconsumer.BaseConsumerDumpT{
-				Id:   "consumer-id",
-				Type: rtpparameters.TypePIPE,
-				Kind: rtpparameters.MediaKindVIDEO,
-			},
-			RtpStreams: []*fbsrtstream.DumpT{
-				newFbsRtpStreamDump(1111, "r0"),
-				newFbsRtpStreamDump(2222, "r1"),
-			},
+	dump := parseConsumerDumpResponse(&rtc.ConsumerDumpT{
+		Id:   "consumer-id",
+		Type: rtptypes.RtpParametersTypePIPE,
+		Kind: rtptypes.MediaKindVIDEO,
+		RtpStreams: []*rtp.RtpStreamDumpT{
+			newFbsRtpStreamDump(1111, "r0"),
+			newFbsRtpStreamDump(2222, "r1"),
 		},
 	})
 
-	pipe, ok := dump.(PipeConsumerDump)
-	if !ok {
-		t.Fatalf("parseConsumerDumpResponse() = %T, want PipeConsumerDump", dump)
+	if dump.Type != "pipe" {
+		t.Errorf("Type = %q, want pipe", dump.Type)
 	}
 
-	if pipe.Type != "pipe" {
-		t.Errorf("Type = %q, want pipe", pipe.Type)
+	if len(dump.RTPStreams) != 2 {
+		t.Fatalf("RTPStreams = %d entries, want 2", len(dump.RTPStreams))
 	}
 
-	if len(pipe.RTPStreams) != 2 {
-		t.Fatalf("RTPStreams = %d entries, want 2", len(pipe.RTPStreams))
-	}
-
-	if pipe.RTPStreams[1].Params.SSRC != 2222 {
-		t.Errorf("RTPStreams[1].SSRC = %d, want 2222", pipe.RTPStreams[1].Params.SSRC)
+	if dump.RTPStreams[1].Params.SSRC != 2222 {
+		t.Errorf("RTPStreams[1].SSRC = %d, want 2222", dump.RTPStreams[1].Params.SSRC)
 	}
 }
 
 // TestParseConsumerDumpResponseNilSafety verifies the nil safety of
 // parseConsumerDumpResponse().
 func TestParseConsumerDumpResponseNilSafety(t *testing.T) {
-	if parseConsumerDumpResponse(nil) != nil {
-		t.Error("parseConsumerDumpResponse(nil) != nil")
+	if got := parseConsumerDumpResponse(nil); got.ID != "" || got.Type != "" {
+		t.Errorf("parseConsumerDumpResponse(nil) = %+v, want the zero value", got)
 	}
 
-	if parseConsumerDumpResponse(&fbsconsumer.DumpResponseT{}) != nil {
-		t.Error("parseConsumerDumpResponse(empty) != nil")
+	if got := parseConsumerDumpResponse(&rtc.ConsumerDumpT{}); got.ID != "" {
+		t.Errorf("parseConsumerDumpResponse(empty) = %+v, want the zero value", got)
 	}
 }
 
 // TestParseProducerDump verifies parseProducerDump() against the Node.js one.
 func TestParseProducerDump(t *testing.T) {
-	dump := parseProducerDump(&fbsproducer.DumpResponseT{
+	dump := parseProducerDump(&rtc.ProducerDumpT{
 		Id:   "producer-id",
-		Kind: rtpparameters.MediaKindVIDEO,
-		Type: rtpparameters.TypeSIMULCAST,
-		RtpParameters: &rtpparameters.RtpParametersT{
-			Codecs: []*rtpparameters.RtpCodecParametersT{},
+		Kind: rtptypes.MediaKindVIDEO,
+		Type: rtptypes.RtpParametersTypeSIMULCAST,
+		RtpParameters: &rtptypes.RtpParametersT{
+			Codecs: []*rtptypes.RtpCodecParametersT{},
 		},
-		RtpMapping: &rtpparameters.RtpMappingT{
-			Codecs: []*rtpparameters.CodecMappingT{
+		RtpMapping: &rtc.ProducerRtpMappingT{
+			Codecs: []*rtc.ProducerRtpCodecMappingT{
 				{PayloadType: 111, MappedPayloadType: 100},
 			},
-			Encodings: []*rtpparameters.EncodingMappingT{
+			Encodings: []*rtc.ProducerRtpEncodingMappingT{
 				{Rid: "r0", Ssrc: new(uint32(1111)), MappedSsrc: 2222},
 			},
 		},
-		RtpStreams: []*fbsrtstream.DumpT{newFbsRtpStreamDump(1111, "r0")},
-		TraceEventTypes: []fbsproducer.TraceEventType{
-			fbsproducer.TraceEventTypeRTP,
-			fbsproducer.TraceEventTypeSR,
+		RtpStreams: []*rtp.RtpStreamDumpT{newFbsRtpStreamDump(1111, "r0")},
+		TraceEventTypes: []producertypes.TraceEventType{
+			producertypes.TraceEventTypeRTP,
+			producertypes.TraceEventTypeSR,
 		},
 		Paused: true,
 	})
@@ -508,9 +427,9 @@ func TestParseProducerDump(t *testing.T) {
 
 // TestParseProducerDumpAudioKind verifies the audio kind mapping.
 func TestParseProducerDumpAudioKind(t *testing.T) {
-	dump := parseProducerDump(&fbsproducer.DumpResponseT{
+	dump := parseProducerDump(&rtc.ProducerDumpT{
 		Id:   "producer-id",
-		Kind: rtpparameters.MediaKindAUDIO,
+		Kind: rtptypes.MediaKindAUDIO,
 	})
 
 	if dump.Kind != AudioMediaKind {
@@ -521,8 +440,8 @@ func TestParseProducerDumpAudioKind(t *testing.T) {
 // TestParseRtpMappingEmptyRid verifies that an empty rid is left nil, as in
 // Node.js (`rid: encoding.rid() || undefined`).
 func TestParseRtpMappingEmptyRid(t *testing.T) {
-	mapping := parseRtpMapping(&rtpparameters.RtpMappingT{
-		Encodings: []*rtpparameters.EncodingMappingT{
+	mapping := parseRtpMapping(&rtc.ProducerRtpMappingT{
+		Encodings: []*rtc.ProducerRtpEncodingMappingT{
 			{Rid: "", MappedSsrc: 2222},
 		},
 	})
@@ -538,9 +457,9 @@ func TestParseRtpMappingEmptyRid(t *testing.T) {
 
 // TestParseRtpMappingNilSafety verifies the nil safety of parseRtpMapping().
 func TestParseRtpMappingNilSafety(t *testing.T) {
-	_ = parseRtpMapping(&rtpparameters.RtpMappingT{
-		Codecs:    []*rtpparameters.CodecMappingT{nil},
-		Encodings: []*rtpparameters.EncodingMappingT{nil},
+	_ = parseRtpMapping(&rtc.ProducerRtpMappingT{
+		Codecs:    []*rtc.ProducerRtpCodecMappingT{nil},
+		Encodings: []*rtc.ProducerRtpEncodingMappingT{nil},
 	})
 }
 
@@ -548,16 +467,16 @@ func TestParseRtpMappingNilSafety(t *testing.T) {
 // mapping, including the unknown fallback.
 func TestProducerTraceEventTypeFromFbs(t *testing.T) {
 	cases := []struct {
-		traceType fbsproducer.TraceEventType
+		traceType producertypes.TraceEventType
 		want      string
 	}{
-		{fbsproducer.TraceEventTypeKEYFRAME, "keyframe"},
-		{fbsproducer.TraceEventTypeFIR, "fir"},
-		{fbsproducer.TraceEventTypeNACK, "nack"},
-		{fbsproducer.TraceEventTypePLI, "pli"},
-		{fbsproducer.TraceEventTypeRTP, "rtp"},
-		{fbsproducer.TraceEventTypeSR, "sr"},
-		{fbsproducer.TraceEventType(99), ""},
+		{producertypes.TraceEventTypeKEYFRAME, "keyframe"},
+		{producertypes.TraceEventTypeFIR, "fir"},
+		{producertypes.TraceEventTypeNACK, "nack"},
+		{producertypes.TraceEventTypePLI, "pli"},
+		{producertypes.TraceEventTypeRTP, "rtp"},
+		{producertypes.TraceEventTypeSR, "sr"},
+		{producertypes.TraceEventType(99), ""},
 	}
 
 	for _, c := range cases {
@@ -570,15 +489,15 @@ func TestProducerTraceEventTypeFromFbs(t *testing.T) {
 // TestTraceEventTypeFromFbs verifies every consumer trace event type mapping.
 func TestTraceEventTypeFromFbs(t *testing.T) {
 	cases := []struct {
-		traceType fbsconsumer.TraceEventType
+		traceType consumertypes.TraceEventType
 		want      string
 	}{
-		{fbsconsumer.TraceEventTypeKEYFRAME, "keyframe"},
-		{fbsconsumer.TraceEventTypeFIR, "fir"},
-		{fbsconsumer.TraceEventTypeNACK, "nack"},
-		{fbsconsumer.TraceEventTypePLI, "pli"},
-		{fbsconsumer.TraceEventTypeRTP, "rtp"},
-		{fbsconsumer.TraceEventType(99), ""},
+		{consumertypes.TraceEventTypeKEYFRAME, "keyframe"},
+		{consumertypes.TraceEventTypeFIR, "fir"},
+		{consumertypes.TraceEventTypeNACK, "nack"},
+		{consumertypes.TraceEventTypePLI, "pli"},
+		{consumertypes.TraceEventTypeRTP, "rtp"},
+		{consumertypes.TraceEventType(99), ""},
 	}
 
 	for _, c := range cases {
@@ -653,15 +572,15 @@ func TestMidTableKeyToUint32(t *testing.T) {
 	}
 
 	// Use the Common package here to keep it imported in the test file.
-	_ = common.Uint32StringT{}
+	_ = rtptypes.KeyValueParametersEntryT{}
 }
 
 // transportDumpFixture builds the FBS Transport.Dump table used by the
 // parseBaseTransportDump() test.
 type transportDumpFixture struct{}
 
-func (transportDumpFixture) dump() *transport.DumpT {
-	return &transport.DumpT{
+func (transportDumpFixture) dump() *rtc.TransportBaseDumpT {
+	return &rtc.TransportBaseDumpT{
 		Id:                    "transport-id",
 		ProducerIds:           []string{"producer-1"},
 		ConsumerIds:           []string{"consumer-1"},
@@ -669,27 +588,27 @@ func (transportDumpFixture) dump() *transport.DumpT {
 		DataConsumerIds:       []string{"data-consumer-1"},
 		MaxSendMessageSize:    262144,
 		MaxReceiveMessageSize: 131072,
-		SctpState:             new(fbssctpassociation.SctpStateCONNECTED),
-		SctpNegotiatedCapabilities: &fbssctpassociation.SctpNegotiatedCapabilitiesT{
+		SctpState:             new(sctptypes.SctpStateCONNECTED),
+		SctpNegotiatedCapabilities: &sctptypes.SctpNegotiatedCapabilitiesT{
 			NegotiatedMaxOutboundStreams: 1024,
 			NegotiatedMaxInboundStreams:  65535,
 		},
-		TraceEventTypes: []transport.TraceEventType{
-			transport.TraceEventTypePROBATION,
-			transport.TraceEventTypeBWE,
+		TraceEventTypes: []transporttypes.TraceEventType{
+			transporttypes.TraceEventTypePROBATION,
+			transporttypes.TraceEventTypeBWE,
 		},
-		MapSsrcConsumerId: []*common.Uint32StringT{
-			{Key: 1111, Value: "consumer-1"},
+		MapSsrcConsumerId: []*rtc.TransportSsrcConsumerEntryT{
+			{Ssrc: 1111, ConsumerId: "consumer-1"},
 		},
-		RecvRtpHeaderExtensions: &transport.RecvRtpHeaderExtensionsT{
+		RecvRtpExtensionMapping: &rtptypes.ExtensionMappingT{
 			Mid: new(byte(1)),
 		},
-		RtpListener: &transport.RtpListenerT{
-			SsrcTable: []*common.Uint32StringT{{Key: 1111, Value: "producer-1"}},
-			MidTable:  []*common.StringStringT{{Key: "0", Value: "producer-1"}},
-			RidTable:  []*common.StringStringT{{Key: "1", Value: "producer-1"}},
+		RtpListener: &rtc.RtpListenerDumpT{
+			SsrcTable: []*rtc.RtpListenerSsrcEntryT{{Ssrc: 1111, ProducerId: "producer-1"}},
+			MidTable:  []*rtc.RtpListenerMidEntryT{{Mid: "0", ProducerId: "producer-1"}},
+			RidTable:  []*rtc.RtpListenerRidEntryT{{Rid: "1", ProducerId: "producer-1"}},
 		},
-		SctpParameters: &sctpparameters.SctpParametersT{
+		SctpParameters: &sctptypes.SctpParametersT{
 			Port:                        5000,
 			MaxSendMessageSize:          262144,
 			MaxReceiveMessageSize:       131072,
@@ -698,8 +617,8 @@ func (transportDumpFixture) dump() *transport.DumpT {
 			MaxReceiverWindowBufferSize: 5242880,
 			IsDataChannel:               true,
 		},
-		SctpListener: &transport.SctpListenerT{
-			StreamIdTable: []*common.Uint16StringT{{Key: 0, Value: "data-producer-1"}},
+		SctpListener: &rtc.SctpListenerDumpT{
+			StreamIdTable: []*rtc.SctpListenerStreamIdEntryT{{StreamId: 0, DataProducerId: "data-producer-1"}},
 		},
 	}
 }

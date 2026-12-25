@@ -11,14 +11,12 @@ import (
 
 	"github.com/google/uuid"
 
-	consumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
-	dataconsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
-	dataproducer "github.com/moyozi/mediasoup/internal/FBS/DataProducer"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	router "github.com/moyozi/mediasoup/internal/FBS/Router"
-	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
-	sctpstreamparameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	dctypes "github.com/moyozi/mediasoup/internal/FBS/RTC/DataConsumerTypes"
+	dptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/DataProducerTypes"
+	rtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP/Types"
+	sctptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SCTP/Types"
+	transporttypes "github.com/moyozi/mediasoup/internal/FBS/RTC/TransportTypes"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -98,10 +96,16 @@ func (t *transportImpl) Closed() bool {
 
 // App custom data
 func (t *transportImpl) AppData() TransportAppData {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
 	return t.appData
 }
 
 func (t *transportImpl) SetAppData(appData TransportAppData) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	t.appData = appData
 }
 
@@ -112,10 +116,10 @@ func (t *transportImpl) Close() {
 	}
 
 	_, err := t.channel.Request(
-		Request.MethodROUTER_CLOSE_TRANSPORT,
-		&Request.BodyT{
-			Type:  Request.BodyRouter_CloseTransportRequest,
-			Value: &router.CloseTransportRequestT{TransportId: t.transportId},
+		rtc.ChannelRequestBodyRouterCloseTransport,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyRouterCloseTransport,
+			Value: &rtc.RouterCloseTransportRequestT{TransportId: t.transportId},
 		}, t.routerId)
 	if err != nil {
 		slog.Warn(
@@ -269,10 +273,10 @@ func (t *transportImpl) removeDataConsumer(id string) {
 
 // Set maximum incoming bitrate for receiving media
 func (t *transportImpl) SetMaxIncomingBitrate(bitrate int) error {
-	req := &transport.SetMaxIncomingBitrateRequestT{MaxIncomingBitrate: uint64(bitrate)}
+	req := &rtc.TransportSetMaxIncomingBitrateRequestT{MaxIncomingBitrate: uint64(bitrate)}
 	_, err := t.channel.Request(
-		Request.MethodTRANSPORT_SET_MAX_INCOMING_BITRATE,
-		&Request.BodyT{Type: Request.BodyTransport_SetMaxIncomingBitrateRequest, Value: req},
+		rtc.ChannelRequestBodyTransportSetMaxIncomingBitrate,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyTransportSetMaxIncomingBitrate, Value: req},
 		t.transportId,
 	)
 	return err
@@ -280,10 +284,10 @@ func (t *transportImpl) SetMaxIncomingBitrate(bitrate int) error {
 
 // Set maximum outgoing bitrate for sending media
 func (t *transportImpl) SetMaxOutgoingBitrate(bitrate int) error {
-	req := &transport.SetMaxOutgoingBitrateRequestT{MaxOutgoingBitrate: uint64(bitrate)}
+	req := &rtc.TransportSetMaxOutgoingBitrateRequestT{MaxOutgoingBitrate: uint64(bitrate)}
 	_, err := t.channel.Request(
-		Request.MethodTRANSPORT_SET_MAX_OUTGOING_BITRATE,
-		&Request.BodyT{Type: Request.BodyTransport_SetMaxOutgoingBitrateRequest, Value: req},
+		rtc.ChannelRequestBodyTransportSetMaxOutgoingBitrate,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyTransportSetMaxOutgoingBitrate, Value: req},
 		t.transportId,
 	)
 	return err
@@ -291,10 +295,10 @@ func (t *transportImpl) SetMaxOutgoingBitrate(bitrate int) error {
 
 // Set minimum outgoing bitrate for sending media
 func (t *transportImpl) SetMinOutgoingBitrate(bitrate int) error {
-	req := &transport.SetMinOutgoingBitrateRequestT{MinOutgoingBitrate: uint64(bitrate)}
+	req := &rtc.TransportSetMinOutgoingBitrateRequestT{MinOutgoingBitrate: uint64(bitrate)}
 	_, err := t.channel.Request(
-		Request.MethodTRANSPORT_SET_MIN_OUTGOING_BITRATE,
-		&Request.BodyT{Type: Request.BodyTransport_SetMinOutgoingBitrateRequest, Value: req},
+		rtc.ChannelRequestBodyTransportSetMinOutgoingBitrate,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyTransportSetMinOutgoingBitrate, Value: req},
 		t.transportId,
 	)
 	return err
@@ -302,6 +306,12 @@ func (t *transportImpl) SetMinOutgoingBitrate(bitrate int) error {
 
 // Create a Producer
 func (t *transportImpl) Produce(options *ProducerOptions) (_ Producer, _ error) {
+	// Every option is read below, so a nil here would panic instead of
+	// returning the error the signature promises.
+	if options == nil {
+		return nil, errors.New("nil options")
+	}
+
 	var id string
 	if options.ID != nil {
 		id = *options.ID
@@ -393,9 +403,9 @@ func (t *transportImpl) Produce(options *ProducerOptions) (_ Producer, _ error) 
 		enableMediasoupPacketIdHeaderExtension = *options.EnableMediasoupPacketIdHeaderExtension
 	}
 
-	req := &transport.ProduceRequestT{
+	req := &rtc.TransportProduceRequestT{
 		ProducerId:                             id,
-		Kind:                                   rtpparameters.EnumValuesMediaKind[strings.ToUpper(string(options.Kind))],
+		Kind:                                   rtptypes.EnumValuesMediaKind[strings.ToUpper(string(options.Kind))],
 		RtpParameters:                          ToFbsRtpParameters(&rtpParameters),
 		RtpMapping:                             SerializeRtpMapping(rtpMapping),
 		KeyFrameRequestDelay:                   keyFrameRequestDelay,
@@ -403,16 +413,19 @@ func (t *transportImpl) Produce(options *ProducerOptions) (_ Producer, _ error) 
 		EnableMediasoupPacketIdHeaderExtension: enableMediasoupPacketIdHeaderExtension,
 	}
 	resp, err := t.channel.Request(
-		Request.MethodTRANSPORT_PRODUCE,
-		&Request.BodyT{
-			Type:  Request.BodyTransport_ProduceRequest,
+		rtc.ChannelRequestBodyTransportProduce,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyTransportProduce,
 			Value: req,
 		},
 		t.transportId)
 	if err != nil {
 		return nil, err
 	}
-	resp2 := resp.Body.Value.(*transport.ProduceResponseT)
+	resp2, err := bodyAs[rtc.TransportProduceResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 	p := NewProducer(
 		ProducerInternal{
 			TransportInternal: t.TransportInternal,
@@ -506,36 +519,36 @@ func (t *transportImpl) Consume(options *ConsumerOptions) (Consumer, error) {
 			t.nextMidForConsumers.Store(0)
 		}
 	}
-	var layer *consumer.ConsumerLayersT
+	var layer *rtc.ConsumerLayersT
 	if options.PreferredLayers != nil {
-		layer = &consumer.ConsumerLayersT{
+		layer = &rtc.ConsumerLayersT{
 			SpatialLayer:  options.PreferredLayers.SpatialLayer,
 			TemporalLayer: options.PreferredLayers.TemporalLayer,
 		}
 	}
-	var typ rtpparameters.Type
+	var typ rtptypes.RtpParametersType
 	var ctyp ConsumerType
 	if t.typ == "pipe" {
-		typ = rtpparameters.TypePIPE
+		typ = rtptypes.RtpParametersTypePIPE
 		ctyp = PipeConsumerType
 	} else {
 		switch producer.Type() {
 		case SimpleProducerType:
-			typ = rtpparameters.TypeSIMPLE
+			typ = rtptypes.RtpParametersTypeSIMPLE
 			ctyp = SimpleConsumerType
 		case SvcProducerType:
-			typ = rtpparameters.TypeSVC
+			typ = rtptypes.RtpParametersTypeSVC
 			ctyp = SvcConsumerType
 		case SimulcastProducerType:
-			typ = rtpparameters.TypeSIMULCAST
+			typ = rtptypes.RtpParametersTypeSIMULCAST
 			ctyp = SimulcastConsumerType
 		}
 	}
 	consumerId := uuid.NewString()
-	req := &transport.ConsumeRequestT{
+	req := &rtc.TransportConsumeRequestT{
 		ConsumerId:             consumerId,
 		ProducerId:             options.ProducerID,
-		Kind:                   rtpparameters.EnumValuesMediaKind[strings.ToUpper(string(producer.Kind()))],
+		Kind:                   rtptypes.EnumValuesMediaKind[strings.ToUpper(string(producer.Kind()))],
 		RtpParameters:          ToFbsRtpParameters(rtpParameters),
 		Type:                   typ,
 		ConsumableRtpEncodings: ToFBSRtpEncodingParameters(producer.ConsumableRTPParameters().Encodings),
@@ -544,15 +557,18 @@ func (t *transportImpl) Consume(options *ConsumerOptions) (Consumer, error) {
 		IgnoreDtx:              ignoreDtx,
 	}
 	resp, err := t.channel.Request(
-		Request.MethodTRANSPORT_CONSUME,
-		&Request.BodyT{Type: Request.BodyTransport_ConsumeRequest, Value: req},
+		rtc.ChannelRequestBodyTransportConsume,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyTransportConsume, Value: req},
 		t.transportId,
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	resp2 := resp.Body.Value.(*transport.ConsumeResponseT)
+	resp2, err := bodyAs[rtc.TransportConsumeResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 	var cscore *ConsumerScore
 	var clayers *ConsumerLayers
 	if resp2.Score != nil {
@@ -592,6 +608,10 @@ func (t *transportImpl) Consume(options *ConsumerOptions) (Consumer, error) {
 
 // Create a DataProducer
 func (t *transportImpl) ProduceData(options *DataProducerOptions) (DataProducer, error) {
+	if options == nil {
+		return nil, errors.New("nil options")
+	}
+
 	var id string
 	if options.ID != nil {
 		id = *options.ID
@@ -606,7 +626,7 @@ func (t *transportImpl) ProduceData(options *DataProducerOptions) (DataProducer,
 		id = uuid.NewString()
 	}
 
-	var tye dataproducer.Type
+	var tye dptypes.Type
 
 	// Clone given SCTP stream parameters to not modify input data.
 	var clonedSctpStreamParameters *SctpStreamParameters
@@ -615,13 +635,13 @@ func (t *transportImpl) ProduceData(options *DataProducerOptions) (DataProducer,
 		clonedSctpStreamParameters = &cloned
 	}
 
-	req := &transport.ProduceDataRequestT{
+	req := &rtc.TransportProduceDataRequestT{
 		DataProducerId: id,
 	}
 
 	// If this is not a DirectTransport, sctpStreamParameters are required.
 	if t.typ != "direct" {
-		tye = dataproducer.TypeSCTP
+		tye = dptypes.TypeSCTP
 
 		if clonedSctpStreamParameters == nil {
 			return nil, errors.New("missing sctpStreamParameters")
@@ -633,7 +653,7 @@ func (t *transportImpl) ProduceData(options *DataProducerOptions) (DataProducer,
 		}
 
 		req.Type = tye
-		req.SctpStreamParameters = &sctpstreamparameters.SctpStreamParametersT{
+		req.SctpStreamParameters = &sctptypes.SctpStreamParametersT{
 			StreamId:          clonedSctpStreamParameters.StreamID,
 			Ordered:           clonedSctpStreamParameters.Ordered,
 			MaxPacketLifeTime: clonedSctpStreamParameters.MaxPacketLifeTime,
@@ -641,7 +661,7 @@ func (t *transportImpl) ProduceData(options *DataProducerOptions) (DataProducer,
 		}
 	} else {
 		// If this is a DirectTransport, sctpStreamParameters must not be given.
-		tye = dataproducer.TypeDIRECT
+		tye = dptypes.TypeDIRECT
 
 		if options.SCTPStreamParameters != nil {
 			slog.Warn(
@@ -664,15 +684,18 @@ func (t *transportImpl) ProduceData(options *DataProducerOptions) (DataProducer,
 		req.Paused = *options.Paused
 	}
 	resp, err := t.channel.Request(
-		Request.MethodTRANSPORT_PRODUCE_DATA,
-		&Request.BodyT{Type: Request.BodyTransport_ProduceDataRequest, Value: req},
+		rtc.ChannelRequestBodyTransportProduceData,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyTransportProduceData, Value: req},
 		t.transportId,
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	resp2 := resp.Body.Value.(*dataproducer.DumpResponseT)
+	resp2, err := bodyAs[rtc.DataProducerDumpT](resp)
+	if err != nil {
+		return nil, err
+	}
 
 	// Use the values returned by the worker, as the Node.js implementation does
 	// with parseDataProducerDumpResponse().
@@ -713,6 +736,10 @@ func (t *transportImpl) ProduceData(options *DataProducerOptions) (DataProducer,
 
 // Create a DataConsumer
 func (t *transportImpl) ConsumeData(options *DataConsumerOptions) (DataConsumer, error) {
+	if options == nil {
+		return nil, errors.New("nil options")
+	}
+
 	if options.DataProducerID == "" {
 		return nil, errors.New("empty dataProducerId")
 	}
@@ -720,20 +747,20 @@ func (t *transportImpl) ConsumeData(options *DataConsumerOptions) (DataConsumer,
 	if dataProducer == nil {
 		return nil, fmt.Errorf("can not find dataProducer id:%s", options.DataProducerID)
 	}
-	var tye dataconsumer.Type
+	var tye dctypes.Type
 	var sctpStreamParameters *SctpStreamParameters
 	var sctpStreamId uint16
 	var sctpStreamIdAllocated bool
 
 	// If this is a DirectTransport, sctpStreamParameters must not be used.
 	if t.typ == "direct" {
-		tye = dataconsumer.TypeDIRECT
+		tye = dctypes.TypeDIRECT
 	} else {
 		// If this is not a DirectTransport, use sctpStreamParameters from the
 		// DataProducer (if type 'sctp') unless they are given in method
 		// parameters. If the DataProducer is type 'sctp' and no
 		// sctpStreamParameters are given, generate proper ones.
-		tye = dataconsumer.TypeSCTP
+		tye = dctypes.TypeSCTP
 
 		// This may fail.
 		var err error
@@ -772,9 +799,9 @@ func (t *transportImpl) ConsumeData(options *DataConsumerOptions) (DataConsumer,
 		}
 	}
 
-	var fbsSctpStreamParameters *sctpstreamparameters.SctpStreamParametersT
+	var fbsSctpStreamParameters *sctptypes.SctpStreamParametersT
 	if sctpStreamParameters != nil {
-		fbsSctpStreamParameters = &sctpstreamparameters.SctpStreamParametersT{
+		fbsSctpStreamParameters = &sctptypes.SctpStreamParametersT{
 			StreamId:          sctpStreamParameters.StreamID,
 			Ordered:           sctpStreamParameters.Ordered,
 			MaxPacketLifeTime: sctpStreamParameters.MaxPacketLifeTime,
@@ -789,7 +816,7 @@ func (t *transportImpl) ConsumeData(options *DataConsumerOptions) (DataConsumer,
 	if options.Paused != nil {
 		paused = *options.Paused
 	}
-	req := &transport.ConsumeDataRequestT{
+	req := &rtc.TransportConsumeDataRequestT{
 		DataConsumerId:       cid,
 		DataProducerId:       options.DataProducerID,
 		Type:                 tye,
@@ -800,8 +827,8 @@ func (t *transportImpl) ConsumeData(options *DataConsumerOptions) (DataConsumer,
 		Subchannels:          options.Subchannels,
 	}
 	resp, err := t.channel.Request(
-		Request.MethodTRANSPORT_CONSUME_DATA,
-		&Request.BodyT{Type: Request.BodyTransport_ConsumeDataRequest, Value: req},
+		rtc.ChannelRequestBodyTransportConsumeData,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyTransportConsumeData, Value: req},
 		t.transportId,
 	)
 	if err != nil {
@@ -813,7 +840,10 @@ func (t *transportImpl) ConsumeData(options *DataConsumerOptions) (DataConsumer,
 		return nil, err
 	}
 
-	resp2 := resp.Body.Value.(*dataconsumer.DumpResponseT)
+	resp2, err := bodyAs[rtc.DataConsumerDumpT](resp)
+	if err != nil {
+		return nil, err
+	}
 	var resp2SctpStreamParameters *SctpStreamParameters
 	if resp2.SctpStreamParameters != nil {
 		resp2SctpStreamParameters = &SctpStreamParameters{
@@ -875,13 +905,13 @@ func (t *transportImpl) HandleSctpNegotiatedCapabilities(
 
 // Enable 'trace' event
 func (t *transportImpl) EnableTraceEvent(types []TransportTraceEventType) (_ error) {
-	var traces []transport.TraceEventType
+	var traces []transporttypes.TraceEventType
 	for _, v := range types {
-		traces = append(traces, transport.EnumValuesTraceEventType[strings.ToUpper(string(v))])
+		traces = append(traces, transporttypes.EnumValuesTraceEventType[strings.ToUpper(string(v))])
 	}
-	_, err := t.channel.Request(Request.MethodTRANSPORT_ENABLE_TRACE_EVENT, &Request.BodyT{
-		Type: Request.BodyTransport_EnableTraceEventRequest,
-		Value: &transport.EnableTraceEventRequestT{
+	_, err := t.channel.Request(rtc.ChannelRequestBodyTransportEnableTraceEvent, &rtc.ChannelRequestBodyT{
+		Type: rtc.ChannelRequestBodyTransportEnableTraceEvent,
+		Value: &rtc.TransportEnableTraceEventRequestT{
 			Events: traces,
 		},
 	}, t.transportId)

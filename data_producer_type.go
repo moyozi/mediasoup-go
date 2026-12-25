@@ -29,15 +29,6 @@ type DataProducerDump struct {
 	Protocol             string
 }
 
-type DataProducerStat struct {
-	Type             string
-	Timestamp        int
-	Label            string
-	Protocol         string
-	MessagesReceived int
-	BytesReceived    int
-}
-
 type DataProducerEvents struct {
 	TransportClose struct{}
 	AtClose        struct{}
@@ -94,7 +85,7 @@ type DataProducer interface {
 	Dump() (DataProducerDump, error)
 
 	// Get DataProducer stats
-	GetStats() ([]DataProducerStat, error)
+	GetStats() ([]any, error)
 
 	// Pause the DataProducer
 	Pause() error

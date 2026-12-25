@@ -5,10 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	dataconsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -174,10 +171,10 @@ func (d *dataConsumerImpl) Close() {
 		return
 	}
 	d.channel.RemoveAllListeners(events.EventName(d.dataConsumerId))
-	d.channel.Request(Request.MethodTRANSPORT_CLOSE_DATACONSUMER,
-		&Request.BodyT{
-			Type:  Request.BodyTransport_CloseDataConsumerRequest,
-			Value: &transport.CloseDataConsumerRequestT{DataConsumerId: d.dataConsumerId},
+	d.channel.Request(rtc.ChannelRequestBodyTransportCloseDataConsumer,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyTransportCloseDataConsumer,
+			Value: &rtc.TransportCloseDataConsumerRequestT{DataConsumerId: d.dataConsumerId},
 		}, d.transportId,
 	)
 	d.Emit("@close", DataConsumerEvents{AtClose: struct{}{}})
@@ -196,20 +193,23 @@ func (d *dataConsumerImpl) TransportClosed() {
 
 // Dump DataConsumer
 func (d *dataConsumerImpl) Dump() (_ DataConsumerDump, _ error) {
-	resp, err := d.channel.Request(Request.MethodDATACONSUMER_DUMP, nil, d.dataConsumerId)
+	resp, err := d.channel.Request(rtc.ChannelRequestBodyDataConsumerDump, nil, d.dataConsumerId)
 	if err != nil {
 		return DataConsumerDump{}, err
 	}
 
-	data := resp.Body.Value.(*dataconsumer.DumpResponseT)
+	data, err := bodyAs[rtc.DataConsumerDumpT](resp)
+	if err != nil {
+		return DataConsumerDump{}, err
+	}
 
 	return parseDataConsumerDumpResponse(data), nil
 }
 
 // Get DataConsumer stats
-func (d *dataConsumerImpl) GetStats() (_ []DataConsumerStat, _ error) {
+func (d *dataConsumerImpl) GetStats() (_ []any, _ error) {
 	resp, err := d.channel.Request(
-		Request.MethodDATACONSUMER_GET_STATS,
+		rtc.ChannelRequestBodyDataConsumerGetStats,
 		nil,
 		d.dataConsumerId,
 	)
@@ -217,14 +217,17 @@ func (d *dataConsumerImpl) GetStats() (_ []DataConsumerStat, _ error) {
 		return nil, err
 	}
 
-	data := resp.Body.Value.(*dataconsumer.GetStatsResponseT)
+	data, err := bodyAs[rtc.StatsCollectorGetStatsResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 
-	return []DataConsumerStat{parseDataConsumerStats(data)}, nil
+	return statsFromFbs(data), nil
 }
 
 // parseDataConsumerDumpResponse mirrors parseDataConsumerDumpResponse() of the
 // Node.js DataConsumer module.
-func parseDataConsumerDumpResponse(data *dataconsumer.DumpResponseT) DataConsumerDump {
+func parseDataConsumerDumpResponse(data *rtc.DataConsumerDumpT) DataConsumerDump {
 	dump := DataConsumerDump{
 		ID:                         data.Id,
 		DataProducerID:             data.DataProducerId,
@@ -250,25 +253,11 @@ func parseDataConsumerDumpResponse(data *dataconsumer.DumpResponseT) DataConsume
 	return dump
 }
 
-// parseDataConsumerStats mirrors parseDataConsumerStats() of the Node.js
-// DataConsumer module.
-func parseDataConsumerStats(data *dataconsumer.GetStatsResponseT) DataConsumerStat {
-	return DataConsumerStat{
-		Type:           "data-consumer",
-		Timestamp:      int(data.Timestamp),
-		Label:          data.Label,
-		Protocol:       data.Protocol,
-		MessagesSent:   int(data.MessagesSent),
-		BytesSent:      int(data.BytesSent),
-		BufferedAmount: int(data.BufferedAmount),
-	}
-}
-
 // Pause the DataConsumer
 func (d *dataConsumerImpl) Pause() (_ error) {
 	// 请求失败要返回错误，不能吞掉 —— 否则调用方以为已暂停，
 	// worker 侧仍在发数据（官方是 await，reject 会抛出）。
-	if _, err := d.channel.Request(Request.MethodDATACONSUMER_PAUSE, nil, d.dataConsumerId); err != nil {
+	if _, err := d.channel.Request(rtc.ChannelRequestBodyDataConsumerPause, nil, d.dataConsumerId); err != nil {
 		return err
 	}
 	d.stateMu.Lock()
@@ -285,7 +274,7 @@ func (d *dataConsumerImpl) Pause() (_ error) {
 
 // Resume the DataConsumer
 func (d *dataConsumerImpl) Resume() (_ error) {
-	if _, err := d.channel.Request(Request.MethodDATACONSUMER_RESUME, nil, d.dataConsumerId); err != nil {
+	if _, err := d.channel.Request(rtc.ChannelRequestBodyDataConsumerResume, nil, d.dataConsumerId); err != nil {
 		return err
 	}
 
@@ -303,9 +292,9 @@ func (d *dataConsumerImpl) Resume() (_ error) {
 
 // Set buffered amount low threshold
 func (d *dataConsumerImpl) SetBufferedAmountLowThreshold(threshold int) (_ error) {
-	if _, err := d.channel.Request(Request.MethodDATACONSUMER_SET_BUFFERED_AMOUNT_LOW_THRESHOLD, &Request.BodyT{
-		Type:  Request.BodyDataConsumer_SetBufferedAmountLowThresholdRequest,
-		Value: &dataconsumer.SetBufferedAmountLowThresholdRequestT{Threshold: uint32(threshold)},
+	if _, err := d.channel.Request(rtc.ChannelRequestBodyDataConsumerSetBufferedAmountLowThreshold, &rtc.ChannelRequestBodyT{
+		Type:  rtc.ChannelRequestBodyDataConsumerSetBufferedAmountLowThreshold,
+		Value: &rtc.DataConsumerSetBufferedAmountLowThresholdRequestT{Threshold: uint32(threshold)},
 	}, d.dataConsumerId); err != nil {
 		return err
 	}
@@ -314,11 +303,14 @@ func (d *dataConsumerImpl) SetBufferedAmountLowThreshold(threshold int) (_ error
 
 // Get buffered amount size
 func (d *dataConsumerImpl) GetBufferedAmount() (_ int, _ error) {
-	resp, err := d.channel.Request(Request.MethodDATACONSUMER_GET_BUFFERED_AMOUNT, nil, d.dataConsumerId)
+	resp, err := d.channel.Request(rtc.ChannelRequestBodyDataConsumerGetBufferedAmount, nil, d.dataConsumerId)
 	if err != nil {
 		return 0, err
 	}
-	resp2 := resp.Body.Value.(*dataconsumer.GetBufferedAmountResponseT)
+	resp2, err := bodyAs[rtc.DataConsumerGetBufferedAmountResponseT](resp)
+	if err != nil {
+		return 0, err
+	}
 
 	return int(resp2.BufferedAmount), nil
 }
@@ -353,9 +345,9 @@ func (d *dataConsumerImpl) Send(
 
 	messagePpid, message := resolveDataPpid(message, isString, ppid)
 
-	resp, err := d.channel.Request(Request.MethodDATACONSUMER_SEND, &Request.BodyT{
-		Type: Request.BodyDataConsumer_SendRequest,
-		Value: &dataconsumer.SendRequestT{
+	resp, err := d.channel.Request(rtc.ChannelRequestBodyDataConsumerSend, &rtc.ChannelRequestBodyT{
+		Type: rtc.ChannelRequestBodyDataConsumerSend,
+		Value: &rtc.DataConsumerSendRequestT{
 			Ppid: messagePpid,
 			Data: message,
 		},
@@ -364,23 +356,29 @@ func (d *dataConsumerImpl) Send(
 		return 0, err
 	}
 
-	resp2 := resp.Body.Value.(*dataconsumer.SendResponseT)
+	resp2, err := bodyAs[rtc.DataConsumerSendResponseT](resp)
+	if err != nil {
+		return 0, err
+	}
 
 	return resp2.BufferedAmount, nil
 }
 
 // Set subchannels
 func (d *dataConsumerImpl) SetSubchannels(subchannels []uint16) (_ error) {
-	resp, err := d.channel.Request(Request.MethodDATACONSUMER_SET_SUBCHANNELS, &Request.BodyT{
-		Type: Request.BodyDataConsumer_SetSubchannelsRequest,
-		Value: &dataconsumer.SetSubchannelsRequestT{
+	resp, err := d.channel.Request(rtc.ChannelRequestBodyDataConsumerSetSubchannels, &rtc.ChannelRequestBodyT{
+		Type: rtc.ChannelRequestBodyDataConsumerSetSubchannels,
+		Value: &rtc.DataConsumerSetSubchannelsRequestT{
 			Subchannels: subchannels,
 		},
 	}, d.dataConsumerId)
 	if err != nil {
 		return err
 	}
-	resp2 := resp.Body.Value.(*dataconsumer.SetSubchannelsResponseT)
+	resp2, err := bodyAs[rtc.DataConsumerSetSubchannelsResponseT](resp)
+	if err != nil {
+		return err
+	}
 	d.stateMu.Lock()
 	d.subchannels = resp2.Subchannels
 	d.stateMu.Unlock()
@@ -389,16 +387,19 @@ func (d *dataConsumerImpl) SetSubchannels(subchannels []uint16) (_ error) {
 
 // Add a subchannel
 func (d *dataConsumerImpl) AddSubchannel(subchannel int) (_ error) {
-	resp, err := d.channel.Request(Request.MethodDATACONSUMER_ADD_SUBCHANNEL, &Request.BodyT{
-		Type: Request.BodyDataConsumer_AddSubchannelRequest,
-		Value: &dataconsumer.AddSubchannelRequestT{
+	resp, err := d.channel.Request(rtc.ChannelRequestBodyDataConsumerAddSubchannel, &rtc.ChannelRequestBodyT{
+		Type: rtc.ChannelRequestBodyDataConsumerAddSubchannel,
+		Value: &rtc.DataConsumerAddSubchannelRequestT{
 			Subchannel: uint16(subchannel),
 		},
 	}, d.dataConsumerId)
 	if err != nil {
 		return err
 	}
-	resp2 := resp.Body.Value.(*dataconsumer.AddSubchannelResponseT)
+	resp2, err := bodyAs[rtc.DataConsumerAddSubchannelResponseT](resp)
+	if err != nil {
+		return err
+	}
 	d.stateMu.Lock()
 	d.subchannels = resp2.Subchannels
 	d.stateMu.Unlock()
@@ -407,16 +408,19 @@ func (d *dataConsumerImpl) AddSubchannel(subchannel int) (_ error) {
 
 // Remove a subchannel
 func (d *dataConsumerImpl) RemoveSubchannel(subchannel int) (_ error) {
-	resp, err := d.channel.Request(Request.MethodDATACONSUMER_REMOVE_SUBCHANNEL, &Request.BodyT{
-		Type: Request.BodyDataConsumer_RemoveSubchannelRequest,
-		Value: &dataconsumer.RemoveSubchannelRequestT{
+	resp, err := d.channel.Request(rtc.ChannelRequestBodyDataConsumerRemoveSubchannel, &rtc.ChannelRequestBodyT{
+		Type: rtc.ChannelRequestBodyDataConsumerRemoveSubchannel,
+		Value: &rtc.DataConsumerRemoveSubchannelRequestT{
 			Subchannel: uint16(subchannel),
 		},
 	}, d.dataConsumerId)
 	if err != nil {
 		return err
 	}
-	resp2 := resp.Body.Value.(*dataconsumer.RemoveSubchannelResponseT)
+	resp2, err := bodyAs[rtc.DataConsumerRemoveSubchannelResponseT](resp)
+	if err != nil {
+		return err
+	}
 	d.stateMu.Lock()
 	d.subchannels = resp2.Subchannels
 	d.stateMu.Unlock()
@@ -424,14 +428,17 @@ func (d *dataConsumerImpl) RemoveSubchannel(subchannel int) (_ error) {
 }
 
 func (d *dataConsumerImpl) handleWorkerNotifications() {
-	d.channel.On(events.EventName(d.dataConsumerId), func(arg *Notification.NotificationT) {
+	d.channel.On(events.EventName(d.dataConsumerId), func(arg *Notification) {
 		switch arg.Event {
-		case Notification.EventDATACONSUMER_BUFFERED_AMOUNT_LOW:
-			value := arg.Body.Value.(*dataconsumer.BufferedAmountLowNotificationT)
+		case EventDATACONSUMER_BUFFERED_AMOUNT_LOW:
+			value, ok := notifyBodyAs[rtc.DataConsumerBufferedAmountLowNotificationT](arg)
+			if !ok {
+				break
+			}
 			d.Emit("bufferedamountlow", DataConsumerEvents{BufferedAmountLow: value.BufferedAmount})
-		case Notification.EventDATACONSUMER_SCTP_SENDBUFFER_FULL:
+		case EventDATACONSUMER_SCTP_SENDBUFFER_FULL:
 			d.Emit("sctpsendbufferfull", DataConsumerEvents{SCTPSendBufferFull: struct{}{}})
-		case Notification.EventDATACONSUMER_DATAPRODUCER_PAUSE:
+		case EventDATACONSUMER_DATAPRODUCER_PAUSE:
 			d.stateMu.Lock()
 			if d.dataProducerPaused {
 				d.stateMu.Unlock()
@@ -444,7 +451,7 @@ func (d *dataConsumerImpl) handleWorkerNotifications() {
 			if notPaused {
 				d.observer.Emit("pause", DataConsumerObserverEvents{Pause: struct{}{}})
 			}
-		case Notification.EventDATACONSUMER_DATAPRODUCER_RESUME:
+		case EventDATACONSUMER_DATAPRODUCER_RESUME:
 
 			d.stateMu.Lock()
 			if !d.dataProducerPaused {
@@ -458,7 +465,7 @@ func (d *dataConsumerImpl) handleWorkerNotifications() {
 			if notPaused {
 				d.observer.Emit("resume", DataConsumerObserverEvents{Resume: struct{}{}})
 			}
-		case Notification.EventDATACONSUMER_DATAPRODUCER_CLOSE:
+		case EventDATACONSUMER_DATAPRODUCER_CLOSE:
 			if !d.markClosed() {
 				break
 			}
@@ -466,11 +473,14 @@ func (d *dataConsumerImpl) handleWorkerNotifications() {
 			d.Emit("@dataproducerclose", DataConsumerEvents{AtDataProducerClose: struct{}{}})
 			d.Emit("dataproducerclose", DataConsumerEvents{DataProducerClose: struct{}{}})
 			d.observer.Emit("close", DataConsumerObserverEvents{Close: struct{}{}})
-		case Notification.EventDATACONSUMER_MESSAGE:
+		case EventDATACONSUMER_MESSAGE:
 			if d.Closed() {
 				break
 			}
-			value := arg.Body.Value.(*dataconsumer.MessageNotificationT)
+			value, ok := notifyBodyAs[rtc.DataConsumerMessageNotificationT](arg)
+			if !ok {
+				break
+			}
 			d.Emit("message", DataConsumerEvents{Message: events.NewEvent1(&MessageItem{Ppid: int(value.Ppid), Data: value.Data})})
 		}
 	})

@@ -107,7 +107,7 @@ type (
 
 		// Get PlainTransport stats
 		// Override
-		GetStats() ([]PlainTransportStat, error)
+		GetStats() ([]any, error)
 
 		// Provide the PlainTransport remote parameters
 		// Override

@@ -1,29 +1,31 @@
 package mediasoup
 
 import (
+	"log/slog"
 	"math"
+	"slices"
 	"strings"
 
-	fbsRtpParameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
-	FbsWebRtcTransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	dtlstypes "github.com/moyozi/mediasoup/internal/FBS/RTC/DTLS/Types"
+	rtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP/Types"
 )
 
-func ToFbsRtpParameters(a *RtpParameters) *fbsRtpParameters.RtpParametersT {
+func ToFbsRtpParameters(a *RtpParameters) *rtptypes.RtpParametersT {
 	// codecs, header_extensions and encodings are `required` in the fbs schema,
 	// so they must always be serialized as a vector, even when empty.
-	ret := &fbsRtpParameters.RtpParametersT{
-		Codecs:           []*fbsRtpParameters.RtpCodecParametersT{},
-		HeaderExtensions: []*fbsRtpParameters.RtpHeaderExtensionParametersT{},
-		Encodings:        []*fbsRtpParameters.RtpEncodingParametersT{},
+	ret := &rtptypes.RtpParametersT{
+		Codecs:           []*rtptypes.RtpCodecParametersT{},
+		HeaderExtensions: []*rtptypes.RtpHeaderExtensionParametersT{},
+		Encodings:        []*rtptypes.RtpEncodingParametersT{},
 	}
 	if a.MID != nil {
 		ret.Mid = *a.MID
 	}
 	ret.Msid = a.MSID
 	for _, v := range a.Codecs {
-		var rtcfeedbacks []*fbsRtpParameters.RtcpFeedbackT
+		var rtcfeedbacks []*rtptypes.RtcpFeedbackT
 		for _, x := range v.RTCPFeedback {
-			fb := &fbsRtpParameters.RtcpFeedbackT{
+			fb := &rtptypes.RtcpFeedbackT{
 				Type: x.Type,
 			}
 			if x.Parameter != nil {
@@ -31,7 +33,7 @@ func ToFbsRtpParameters(a *RtpParameters) *fbsRtpParameters.RtpParametersT {
 			}
 			rtcfeedbacks = append(rtcfeedbacks, fb)
 		}
-		c := &fbsRtpParameters.RtpCodecParametersT{
+		c := &rtptypes.RtpCodecParametersT{
 			MimeType:     v.MimeType,
 			PayloadType:  v.PayloadType,
 			ClockRate:    v.ClockRate,
@@ -43,7 +45,7 @@ func ToFbsRtpParameters(a *RtpParameters) *fbsRtpParameters.RtpParametersT {
 		ret.Codecs = append(ret.Codecs, c)
 	}
 	if a.RTCP != nil {
-		ret.Rtcp = &fbsRtpParameters.RtcpParametersT{}
+		ret.Rtcp = &rtptypes.RtcpParametersT{}
 		if a.RTCP.CNAME != nil {
 			ret.Rtcp.Cname = *a.RTCP.CNAME
 		}
@@ -52,7 +54,7 @@ func ToFbsRtpParameters(a *RtpParameters) *fbsRtpParameters.RtpParametersT {
 		}
 	}
 	for _, v := range a.HeaderExtensions {
-		header := &fbsRtpParameters.RtpHeaderExtensionParametersT{
+		header := &rtptypes.RtpHeaderExtensionParametersT{
 			Uri:        ToFBSHeaderExtensionUri(v.URI),
 			Id:         v.ID,
 			Parameters: ToFBSParameters(v.Parameters),
@@ -64,7 +66,7 @@ func ToFbsRtpParameters(a *RtpParameters) *fbsRtpParameters.RtpParametersT {
 
 	}
 	for _, v := range a.Encodings {
-		enc := &fbsRtpParameters.RtpEncodingParametersT{
+		enc := &rtptypes.RtpEncodingParametersT{
 			Ssrc:             v.SSRC,
 			CodecPayloadType: v.CodecPayloadType,
 			MaxBitrate:       v.MaxBitrate,
@@ -79,19 +81,19 @@ func ToFbsRtpParameters(a *RtpParameters) *fbsRtpParameters.RtpParametersT {
 			enc.ScalabilityMode = *v.ScalabilityMode
 		}
 		if v.RTX != nil {
-			enc.Rtx = &fbsRtpParameters.RtxT{Ssrc: v.RTX.SSRC}
+			enc.Rtx = &rtptypes.RtpRtxParametersT{Ssrc: v.RTX.SSRC}
 		}
 		ret.Encodings = append(ret.Encodings, enc)
 	}
 	return ret
 }
 
-func ToFBSRtpEncodingParameters(p []*RtpEncodingParameters) []*fbsRtpParameters.RtpEncodingParametersT {
+func ToFBSRtpEncodingParameters(p []*RtpEncodingParameters) []*rtptypes.RtpEncodingParametersT {
 	// consumable_rtp_encodings is `required` in the fbs schema, so it must
 	// always be serialized as a vector, even when empty.
-	ret := []*fbsRtpParameters.RtpEncodingParametersT{}
+	ret := []*rtptypes.RtpEncodingParametersT{}
 	for _, v := range p {
-		item := &fbsRtpParameters.RtpEncodingParametersT{
+		item := &rtptypes.RtpEncodingParametersT{
 			Ssrc:             v.SSRC,
 			CodecPayloadType: v.CodecPayloadType,
 			MaxBitrate:       v.MaxBitrate,
@@ -100,7 +102,7 @@ func ToFBSRtpEncodingParameters(p []*RtpEncodingParameters) []*fbsRtpParameters.
 			item.Rid = *v.RID
 		}
 		if v.RTX != nil {
-			item.Rtx = &fbsRtpParameters.RtxT{Ssrc: v.RTX.SSRC}
+			item.Rtx = &rtptypes.RtpRtxParametersT{Ssrc: v.RTX.SSRC}
 		}
 		if v.DTX != nil {
 			item.Dtx = *v.DTX
@@ -113,74 +115,96 @@ func ToFBSRtpEncodingParameters(p []*RtpEncodingParameters) []*fbsRtpParameters.
 	return ret
 }
 
-func ToFBSParameters(p map[string]any) []*fbsRtpParameters.ParameterT {
-	var ret []*fbsRtpParameters.ParameterT
-	for k, v := range p {
+func ToFBSParameters(p map[string]any) []*rtptypes.KeyValueParametersEntryT {
+	var ret []*rtptypes.KeyValueParametersEntryT
 
-		value := &fbsRtpParameters.ValueT{}
+	// Go randomizes map iteration order, so serializing a parameter map
+	// directly produces a different byte sequence for the same input on every
+	// call. Sorting by key makes the serialization deterministic: the same RTP
+	// parameters then encode to the same bytes, which keeps dumps, negotiated
+	// parameters and test expectations comparable between runs.
+	keys := make([]string, 0, len(p))
+	for k := range p {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	for _, k := range keys {
+		v := p[k]
+
+		value := &rtptypes.KeyValueParametersValueT{}
 
 		switch val := v.(type) {
 		case int:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case int8:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case int16:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case int32:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case int64:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case uint:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case uint8:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case uint16:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case uint32:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case uint64:
-			value.Type = fbsRtpParameters.ValueInteger32
-			value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+			value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 		case float32:
 			f := float64(val)
 			if isIntegralInt32(f) {
-				value.Type = fbsRtpParameters.ValueInteger32
-				value.Value = &fbsRtpParameters.Integer32T{Value: int32(f)}
+				value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+				value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(f)}
 			} else {
-				value.Type = fbsRtpParameters.ValueDouble
-				value.Value = &fbsRtpParameters.DoubleT{Value: f}
+				value.Type = rtptypes.KeyValueParametersValueKeyValueParametersDouble
+				value.Value = &rtptypes.KeyValueParametersDoubleT{Value: f}
 			}
 		case float64:
 			// encoding/json decodes every JSON number into float64. Values such
 			// as an RTX codec's "apt" parameter must still be sent to the worker
 			// as Integer32, otherwise mediasoup rejects the codec parameter.
 			if isIntegralInt32(val) {
-				value.Type = fbsRtpParameters.ValueInteger32
-				value.Value = &fbsRtpParameters.Integer32T{Value: int32(val)}
+				value.Type = rtptypes.KeyValueParametersValueKeyValueParametersInteger
+				value.Value = &rtptypes.KeyValueParametersIntegerT{Value: int32(val)}
 			} else {
-				value.Type = fbsRtpParameters.ValueDouble
-				value.Value = &fbsRtpParameters.DoubleT{Value: val}
+				value.Type = rtptypes.KeyValueParametersValueKeyValueParametersDouble
+				value.Value = &rtptypes.KeyValueParametersDoubleT{Value: val}
 			}
 		case string:
-			value.Type = fbsRtpParameters.ValueString
-			value.Value = &fbsRtpParameters.StringT{Value: val}
+			value.Type = rtptypes.KeyValueParametersValueKeyValueParametersString
+			value.Value = &rtptypes.KeyValueParametersStringT{Value: val}
 		default:
-			// Unsupported parameter value types (bool, arrays) are no longer
-			// part of FBS.RtpParameters.Value. Skip them instead of packing an
-			// empty union member, which would crash the worker.
+			// FBS.RtpParameters.KeyValueParametersValue only carries integer,
+			// double and string, so a bool/array/slice cannot be sent. Dropping
+			// it is the only option (packing an empty union member would crash
+			// the worker), but unlike a silent drop the Node.js client throws
+			// "invalid parameter type", so it is logged here to keep a silently
+			// altered negotiation from going unnoticed.
+			slog.Warn(
+				"toFBSParameters() | unsupported parameter value type, skipped",
+				slog.String("key", k),
+				slog.Any("value", v),
+			)
+
 			continue
 		}
-		i := &fbsRtpParameters.ParameterT{
-			Name:  k,
+		i := &rtptypes.KeyValueParametersEntryT{
+			Key:   k,
 			Value: value,
 		}
 		ret = append(ret, i)
@@ -193,68 +217,68 @@ func isIntegralInt32(v float64) bool {
 		v == math.Trunc(v) && v >= math.MinInt32 && v <= math.MaxInt32
 }
 
-func ToFBSHeaderExtensionUri(uri RtpHeaderExtensionUri) fbsRtpParameters.RtpHeaderExtensionUri {
+func ToFBSHeaderExtensionUri(uri RtpHeaderExtensionUri) rtptypes.RtpHeaderExtensionUriType {
 	switch uri {
 	case MIDRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriMid
+		return rtptypes.RtpHeaderExtensionUriTypeMID
 
 	case RTPStreamIDRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriRtpStreamId
+		return rtptypes.RtpHeaderExtensionUriTypeRTP_STREAM_ID
 
 	case RepairedRTPStreamIDRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriRepairRtpStreamId
+		return rtptypes.RtpHeaderExtensionUriTypeREPAIRED_RTP_STREAM_ID
 
 	case SSRCAudioLevelRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriSsrcAudioLevel
+		return rtptypes.RtpHeaderExtensionUriTypeSSRC_AUDIO_LEVEL
 
 	case DependencyDescriptorRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriDependencyDescriptor
+		return rtptypes.RtpHeaderExtensionUriTypeDEPENDENCY_DESCRIPTOR
 
 	case VideoOrientationRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriVideoOrientation
+		return rtptypes.RtpHeaderExtensionUriTypeVIDEO_ORIENTATION
 
 	case TransportWideCC01RtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriTransportWideCcDraft01
+		return rtptypes.RtpHeaderExtensionUriTypeTRANSPORT_WIDE_CC_01
 
 	case AbsSendTimeRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriAbsSendTime
+		return rtptypes.RtpHeaderExtensionUriTypeABS_SEND_TIME
 
 	case AbsCaptureTimeRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriAbsCaptureTime
+		return rtptypes.RtpHeaderExtensionUriTypeABS_CAPTURE_TIME
 
 	case PlayoutDelayRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriPlayoutDelay
+		return rtptypes.RtpHeaderExtensionUriTypePLAYOUT_DELAY
 
 	case MediasoupPacketIDRtpHeaderExtensionUri:
-		return fbsRtpParameters.RtpHeaderExtensionUriMediasoupPacketId
+		return rtptypes.RtpHeaderExtensionUriTypeMEDIASOUP_PACKET_ID
 
 	default:
-		return fbsRtpParameters.EnumValuesRtpHeaderExtensionUri[string(uri)]
+		return rtptypes.EnumValuesRtpHeaderExtensionUriType[string(uri)]
 	}
 }
 
-func ToFbsDtlsFingerprint(item DtlsFingerprint) *FbsWebRtcTransport.FingerprintT {
-	var algorithm FbsWebRtcTransport.FingerprintAlgorithm
+func ToFbsDtlsFingerprint(item DtlsFingerprint) *dtlstypes.DtlsFingerprintT {
+	var algorithm dtlstypes.DtlsFingerprintAlgorithm
 
 	switch item.Algorithm {
 	case "sha-1":
-		algorithm = FbsWebRtcTransport.FingerprintAlgorithmSHA1
+		algorithm = dtlstypes.DtlsFingerprintAlgorithmSHA1
 
 	case "sha-224":
-		algorithm = FbsWebRtcTransport.FingerprintAlgorithmSHA224
+		algorithm = dtlstypes.DtlsFingerprintAlgorithmSHA224
 
 	case "sha-256":
-		algorithm = FbsWebRtcTransport.FingerprintAlgorithmSHA256
+		algorithm = dtlstypes.DtlsFingerprintAlgorithmSHA256
 
 	case "sha-384":
-		algorithm = FbsWebRtcTransport.FingerprintAlgorithmSHA384
+		algorithm = dtlstypes.DtlsFingerprintAlgorithmSHA384
 
 	case "sha-512":
-		algorithm = FbsWebRtcTransport.FingerprintAlgorithmSHA512
+		algorithm = dtlstypes.DtlsFingerprintAlgorithmSHA512
 
 	default:
 		key := strings.ToUpper(strings.Join(strings.Split(string(item.Algorithm), "-"), ""))
-		algorithm = FbsWebRtcTransport.EnumValuesFingerprintAlgorithm[key]
+		algorithm = dtlstypes.EnumValuesDtlsFingerprintAlgorithm[key]
 	}
 
 	// avoid mediasoup crash
@@ -262,29 +286,29 @@ func ToFbsDtlsFingerprint(item DtlsFingerprint) *FbsWebRtcTransport.FingerprintT
 		item.Value = "unknown"
 	}
 
-	return &FbsWebRtcTransport.FingerprintT{
+	return &dtlstypes.DtlsFingerprintT{
 		Algorithm: algorithm,
 		Value:     item.Value,
 	}
 }
 
-func ToDtlsFingerprint(item *FbsWebRtcTransport.FingerprintT) DtlsFingerprint {
+func ToDtlsFingerprint(item *dtlstypes.DtlsFingerprintT) DtlsFingerprint {
 	var algorithm string
 
 	switch item.Algorithm {
-	case FbsWebRtcTransport.FingerprintAlgorithmSHA1:
+	case dtlstypes.DtlsFingerprintAlgorithmSHA1:
 		algorithm = "sha-1"
 
-	case FbsWebRtcTransport.FingerprintAlgorithmSHA224:
+	case dtlstypes.DtlsFingerprintAlgorithmSHA224:
 		algorithm = "sha-224"
 
-	case FbsWebRtcTransport.FingerprintAlgorithmSHA256:
+	case dtlstypes.DtlsFingerprintAlgorithmSHA256:
 		algorithm = "sha-256"
 
-	case FbsWebRtcTransport.FingerprintAlgorithmSHA384:
+	case dtlstypes.DtlsFingerprintAlgorithmSHA384:
 		algorithm = "sha-384"
 
-	case FbsWebRtcTransport.FingerprintAlgorithmSHA512:
+	case dtlstypes.DtlsFingerprintAlgorithmSHA512:
 		algorithm = "sha-512"
 
 	default:

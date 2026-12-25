@@ -3,10 +3,11 @@ package mediasoup
 import (
 	"testing"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
-	fbstransport "github.com/moyozi/mediasoup/internal/FBS/Transport"
-	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	dtlstypes "github.com/moyozi/mediasoup/internal/FBS/RTC/DTLS/Types"
+	icetypes "github.com/moyozi/mediasoup/internal/FBS/RTC/ICE/Types"
+	sctptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SCTP/Types"
+	transporttypes "github.com/moyozi/mediasoup/internal/FBS/RTC/TransportTypes"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -193,14 +194,11 @@ func TestWebRtcTransportIceStateChangeNotification(t *testing.T) {
 		observerEmitted++
 	})
 
-	channel.Emit(events.EventName("webrtc-transport-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("webrtc-transport-id"), &Notification{
 		HandlerId: "webrtc-transport-id",
-		Event:     Notification.EventWEBRTCTRANSPORT_ICE_STATE_CHANGE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyWebRtcTransport_IceStateChangeNotification,
-			Value: &fbswebrtctransport.IceStateChangeNotificationT{
-				IceState: fbswebrtctransport.IceStateCONNECTED,
-			},
+		Event:     EventWEBRTCTRANSPORT_ICE_STATE_CHANGE,
+		Value: &rtc.WebRtcTransportIceStateChangeNotificationT{
+			IceState: icetypes.IceStateCONNECTED,
 		},
 	})
 
@@ -224,15 +222,12 @@ func TestWebRtcTransportDtlsStateChangeNotification(t *testing.T) {
 	channel := lifecycleChannel()
 	transport := testWebRtcTransport(channel, "webrtc-transport-id", nil)
 
-	channel.Emit(events.EventName("webrtc-transport-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("webrtc-transport-id"), &Notification{
 		HandlerId: "webrtc-transport-id",
-		Event:     Notification.EventWEBRTCTRANSPORT_DTLS_STATE_CHANGE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyWebRtcTransport_DtlsStateChangeNotification,
-			Value: &fbswebrtctransport.DtlsStateChangeNotificationT{
-				DtlsState:  fbswebrtctransport.DtlsStateCONNECTING,
-				RemoteCert: "cert",
-			},
+		Event:     EventWEBRTCTRANSPORT_DTLS_STATE_CHANGE,
+		Value: &rtc.WebRtcTransportDtlsStateChangeNotificationT{
+			DtlsState:  dtlstypes.DtlsStateCONNECTING,
+			RemoteCert: "cert",
 		},
 	})
 
@@ -245,15 +240,12 @@ func TestWebRtcTransportDtlsStateChangeNotification(t *testing.T) {
 		t.Errorf("DtlsRemoteCert() = %v, want nil while connecting", *cert)
 	}
 
-	channel.Emit(events.EventName("webrtc-transport-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("webrtc-transport-id"), &Notification{
 		HandlerId: "webrtc-transport-id",
-		Event:     Notification.EventWEBRTCTRANSPORT_DTLS_STATE_CHANGE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyWebRtcTransport_DtlsStateChangeNotification,
-			Value: &fbswebrtctransport.DtlsStateChangeNotificationT{
-				DtlsState:  fbswebrtctransport.DtlsStateCONNECTED,
-				RemoteCert: "cert",
-			},
+		Event:     EventWEBRTCTRANSPORT_DTLS_STATE_CHANGE,
+		Value: &rtc.WebRtcTransportDtlsStateChangeNotificationT{
+			DtlsState:  dtlstypes.DtlsStateCONNECTED,
+			RemoteCert: "cert",
 		},
 	})
 
@@ -281,19 +273,16 @@ func TestWebRtcTransportIceSelectedTupleChangeNotification(t *testing.T) {
 		}
 	})
 
-	channel.Emit(events.EventName("webrtc-transport-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("webrtc-transport-id"), &Notification{
 		HandlerId: "webrtc-transport-id",
-		Event:     Notification.EventWEBRTCTRANSPORT_ICE_SELECTED_TUPLE_CHANGE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyWebRtcTransport_IceSelectedTupleChangeNotification,
-			Value: &fbswebrtctransport.IceSelectedTupleChangeNotificationT{
-				Tuple: &fbstransport.TupleT{
-					LocalAddress: "10.0.0.1",
-					LocalPort:    44444,
-					RemoteIp:     "10.0.0.2",
-					RemotePort:   55555,
-					Protocol:     fbstransport.ProtocolUDP,
-				},
+		Event:     EventWEBRTCTRANSPORT_ICE_SELECTED_TUPLE_CHANGE,
+		Value: &rtc.WebRtcTransportIceSelectedTupleChangeNotificationT{
+			Tuple: &rtc.TransportTupleT{
+				LocalAddress: "10.0.0.1",
+				LocalPort:    44444,
+				RemoteIp:     "10.0.0.2",
+				RemotePort:   new(uint16(55555)),
+				Protocol:     transporttypes.ProtocolUDP,
 			},
 		},
 	})
@@ -324,14 +313,11 @@ func TestWebRtcTransportSctpStateChangeNotification(t *testing.T) {
 	sctpStateChange := 0
 	transport.On("sctpstatechange", func(WebRtcTransportEvents) { sctpStateChange++ })
 
-	channel.Emit(events.EventName("webrtc-transport-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("webrtc-transport-id"), &Notification{
 		HandlerId: "webrtc-transport-id",
-		Event:     Notification.EventTRANSPORT_SCTP_STATE_CHANGE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyTransport_SctpStateChangeNotification,
-			Value: &fbstransport.SctpStateChangeNotificationT{
-				SctpState: fbssctpassociation.SctpStateCONNECTED,
-			},
+		Event:     EventTRANSPORT_SCTP_STATE_CHANGE,
+		Value: &rtc.TransportSctpStateChangeNotificationT{
+			SctpState: sctptypes.SctpStateCONNECTED,
 		},
 	})
 

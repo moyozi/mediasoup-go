@@ -5,10 +5,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
-	webrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	dtlstypes "github.com/moyozi/mediasoup/internal/FBS/RTC/DTLS/Types"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -118,7 +116,35 @@ func (w *webRtcTransportImpl) IceCandidates() []*IceCandidate {
 	w.dataMu.RLock()
 	defer w.dataMu.RUnlock()
 
-	return w.data.iceCandidates
+	// A copy, as the Node.js `get iceCandidates()` does with utils.clone(): the
+	// slice is part of the transport data a caller must not be able to alter.
+	if w.data.iceCandidates == nil {
+		return nil
+	}
+
+	out := make([]*IceCandidate, len(w.data.iceCandidates))
+	for i, candidate := range w.data.iceCandidates {
+		if candidate == nil {
+			continue
+		}
+
+		cloned := *candidate
+		cloned.TCPType = cloneIceCandidateTcpType(candidate.TCPType)
+		out[i] = &cloned
+	}
+
+	return out
+}
+
+// cloneIceCandidateTcpType copies the optional TCP type, keeping nil as nil.
+func cloneIceCandidateTcpType(v *IceCandidateTcpType) *IceCandidateTcpType {
+	if v == nil {
+		return nil
+	}
+
+	out := *v
+
+	return &out
 }
 
 // ICE state
@@ -148,6 +174,13 @@ func (w *webRtcTransportImpl) DtlsParameters() DtlsParameters {
 	if out.Role != nil {
 		role := *out.Role
 		out.Role = &role
+	}
+
+	// Fingerprints 也要拷：切片共享底层数组，调用方改一个元素就会改到
+	// 内部状态（Node.js 的 `get dtlsParameters()` 同样是 utils.clone()）。
+	if out.Fingerprints != nil {
+		out.Fingerprints = make([]DtlsFingerprint, len(w.data.dtlsParameters.Fingerprints))
+		copy(out.Fingerprints, w.data.dtlsParameters.Fingerprints)
 	}
 
 	return out
@@ -249,58 +282,70 @@ func (w *webRtcTransportImpl) ListenServerClosed() {
 // Override
 func (w *webRtcTransportImpl) Dump() (WebRtcTransportDump, error) {
 	resp, err := w.channel.Request(
-		Request.MethodTRANSPORT_DUMP,
-		&Request.BodyT{Type: Request.BodyNONE},
+		rtc.ChannelRequestBodyTransportDump,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyTransportDump,
+			Value: &rtc.TransportDumpRequestT{},
+		},
 		w.transportId,
 	)
 	if err != nil {
 		return WebRtcTransportDump{}, err
 	}
 
-	data := resp.Body.Value.(*webrtctransport.DumpResponseT)
+	data, err := bodyAs[rtc.WebRtcTransportDumpT](resp)
+	if err != nil {
+		return WebRtcTransportDump{}, err
+	}
 
 	return parseWebRtcTransportDump(data), nil
 }
 
 // Get WebRtcTransport stats
 // Override
-func (w *webRtcTransportImpl) GetStats() (_ []WebRtcTransportStat, _ error) {
-	resp, err := w.channel.Request(Request.MethodTRANSPORT_GET_STATS, nil, w.transportId)
+func (w *webRtcTransportImpl) GetStats() (_ []any, _ error) {
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyTransportGetStats, nil, w.transportId)
 	if err != nil {
 		return nil, err
 	}
 
-	stats := resp.Body.Value.(*webrtctransport.GetStatsResponseT)
+	stats, err := bodyAs[rtc.StatsCollectorGetStatsResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 
-	return []WebRtcTransportStat{parseWebRtcTransportGetStatsResponse(stats)}, nil
+	return statsFromFbs(stats), nil
 }
 
 // Provide the WebRtcTransport remote parameters
 // Override
 func (w *webRtcTransportImpl) Connect(dtlsParameters DtlsParameters) (_ error) {
-	var fgp []*webrtctransport.FingerprintT
+	var fgp []*dtlstypes.DtlsFingerprintT
 	for _, v := range dtlsParameters.Fingerprints {
 		fgp = append(fgp, ToFbsDtlsFingerprint(v))
 	}
-	var role webrtctransport.DtlsRole
+	var role dtlstypes.DtlsRole
 	if dtlsParameters.Role != nil {
-		role = webrtctransport.EnumValuesDtlsRole[strings.ToUpper(string(*dtlsParameters.Role))]
+		role = dtlstypes.EnumValuesDtlsRole[strings.ToUpper(string(*dtlsParameters.Role))]
 	}
-	req := &webrtctransport.ConnectRequestT{
-		DtlsParameters: &webrtctransport.DtlsParametersT{
+	req := &rtc.WebRtcTransportConnectRequestT{
+		DtlsParameters: &dtlstypes.DtlsParametersT{
 			Fingerprints: fgp,
 			Role:         role,
 		},
 	}
 	response, err := w.channel.Request(
-		Request.MethodWEBRTCTRANSPORT_CONNECT,
-		&Request.BodyT{Type: Request.BodyWebRtcTransport_ConnectRequest, Value: req},
+		rtc.ChannelRequestBodyWebRtcTransportConnect,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyWebRtcTransportConnect, Value: req},
 		w.transportId,
 	)
 	if err != nil {
 		return err
 	}
-	resp2 := response.Body.Value.(*webrtctransport.ConnectResponseT)
+	resp2, err := bodyAs[rtc.WebRtcTransportConnectResponseT](response)
+	if err != nil {
+		return err
+	}
 	w.dataMu.Lock()
 	w.data.dtlsParameters.Role = new(
 		DtlsRole(strings.ToLower(resp2.DtlsLocalRole.String())),
@@ -312,18 +357,27 @@ func (w *webRtcTransportImpl) Connect(dtlsParameters DtlsParameters) (_ error) {
 // Restart ICE
 func (w *webRtcTransportImpl) RestartIce() (_ IceParameters, _ error) {
 	resp, err := w.channel.Request(
-		Request.MethodTRANSPORT_RESTART_ICE,
-		&Request.BodyT{Type: Request.BodyNONE, Value: nil},
+		rtc.ChannelRequestBodyWebRtcTransportRestartIce,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyWebRtcTransportRestartIce,
+			Value: &rtc.WebRtcTransportRestartIceRequestT{},
+		},
 		w.transportId,
 	)
 	if err != nil {
 		return IceParameters{}, err
 	}
-	resp2 := resp.Body.Value.(*transport.RestartIceResponseT)
-	iceParameters := IceParameters{
-		UsernameFragment: resp2.UsernameFragment,
-		Password:         resp2.Password,
-		IceLite:          &resp2.IceLite,
+	resp2, err := bodyAs[rtc.WebRtcTransportRestartIceResponseT](resp)
+	if err != nil {
+		return IceParameters{}, err
+	}
+	iceParameters := IceParameters{}
+	if resp2.IceParameters != nil {
+		iceParameters = IceParameters{
+			UsernameFragment: resp2.IceParameters.UsernameFragment,
+			Password:         resp2.IceParameters.Password,
+			IceLite:          &resp2.IceParameters.IceLite,
+		}
 	}
 
 	// 官方 restartIce() 里有 this.#data.iceParameters = iceParameters。
@@ -337,10 +391,13 @@ func (w *webRtcTransportImpl) RestartIce() (_ IceParameters, _ error) {
 }
 
 func (w *webRtcTransportImpl) handleWorkerNotifications() {
-	w.channel.On(events.EventName(w.transportId), func(arg *Notification.NotificationT) {
+	w.channel.On(events.EventName(w.transportId), func(arg *Notification) {
 		switch arg.Event {
-		case Notification.EventWEBRTCTRANSPORT_ICE_STATE_CHANGE:
-			value := arg.Body.Value.(*webrtctransport.IceStateChangeNotificationT)
+		case EventWEBRTCTRANSPORT_ICE_STATE_CHANGE:
+			value, ok := notifyBodyAs[rtc.WebRtcTransportIceStateChangeNotificationT](arg)
+			if !ok {
+				break
+			}
 			iceState := IceState(strings.ToLower(value.IceState.String()))
 
 			w.dataMu.Lock()
@@ -354,15 +411,18 @@ func (w *webRtcTransportImpl) handleWorkerNotifications() {
 				"icestatechange",
 				WebRtcTransportObserverEvents{IceStateChange: events.NewEvent1(iceState)},
 			)
-		case Notification.EventWEBRTCTRANSPORT_ICE_SELECTED_TUPLE_CHANGE:
-			value := arg.Body.Value.(*webrtctransport.IceSelectedTupleChangeNotificationT)
+		case EventWEBRTCTRANSPORT_ICE_SELECTED_TUPLE_CHANGE:
+			value, ok := notifyBodyAs[rtc.WebRtcTransportIceSelectedTupleChangeNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			iceSelectedTuple := &TransportTuple{
 				LocalIP:      value.Tuple.LocalAddress,
 				LocalAddress: value.Tuple.LocalAddress,
 				LocalPort:    value.Tuple.LocalPort,
 				RemoteIP:     &value.Tuple.RemoteIp,
-				RemotePort:   &value.Tuple.RemotePort,
+				RemotePort:   value.Tuple.RemotePort,
 				Protocol:     TransportProtocol(strings.ToLower(value.Tuple.Protocol.String())),
 			}
 			w.dataMu.Lock()
@@ -379,8 +439,11 @@ func (w *webRtcTransportImpl) handleWorkerNotifications() {
 				},
 			)
 
-		case Notification.EventWEBRTCTRANSPORT_DTLS_STATE_CHANGE:
-			value := arg.Body.Value.(*webrtctransport.DtlsStateChangeNotificationT)
+		case EventWEBRTCTRANSPORT_DTLS_STATE_CHANGE:
+			value, ok := notifyBodyAs[rtc.WebRtcTransportDtlsStateChangeNotificationT](arg)
+			if !ok {
+				break
+			}
 			// The FlatBuffers enum name is upper case (CONNECTED), while the
 			// DtlsState values are lower case, so that the comparison below can
 			// match ConnectedDtlsState.
@@ -400,8 +463,11 @@ func (w *webRtcTransportImpl) handleWorkerNotifications() {
 				"dtlsstatechange",
 				WebRtcTransportObserverEvents{DtlsStateChange: events.NewEvent1(dtlsState)},
 			)
-		case Notification.EventTRANSPORT_SCTP_STATE_CHANGE:
-			value := arg.Body.Value.(*transport.SctpStateChangeNotificationT)
+		case EventTRANSPORT_SCTP_STATE_CHANGE:
+			value, ok := notifyBodyAs[rtc.TransportSctpStateChangeNotificationT](arg)
+			if !ok {
+				break
+			}
 			sctpState := SctpState(strings.ToLower(value.SctpState.String()))
 			w.dataMu.Lock()
 			w.data.sctpState = sctpState
@@ -414,8 +480,11 @@ func (w *webRtcTransportImpl) handleWorkerNotifications() {
 				"sctpstatechange",
 				WebRtcTransportObserverEvents{SctpStateChange: events.NewEvent1(sctpState)},
 			)
-		case Notification.EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
-			value := arg.Body.Value.(*transport.SctpNegotiatedCapabilitiesNotificationT)
+		case EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
+			value, ok := notifyBodyAs[rtc.TransportSctpNegotiatedCapabilitiesNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			var sctpNegotiatedCapabilities SctpNegotiatedCapabilities
 			if value.NegotiatedCapabilities != nil {
@@ -430,13 +499,16 @@ func (w *webRtcTransportImpl) handleWorkerNotifications() {
 			w.dataMu.Unlock()
 
 			w.HandleSctpNegotiatedCapabilities(sctpNegotiatedCapabilities)
-		case Notification.EventTRANSPORT_TRACE:
+		case EventTRANSPORT_TRACE:
 
-			value := arg.Body.Value.(*transport.TraceNotificationT)
+			value, ok := notifyBodyAs[rtc.TransportTraceNotificationT](arg)
+			if !ok {
+				break
+			}
 			trace := &TransportTraceEventData{
 				Type:      TransportTraceEventType(strings.ToLower(value.Type.String())),
 				Timestamp: value.Timestamp,
-				Direction: traceDirection(value.Direction),
+				Direction: traceDirection(byte(value.Direction)),
 				Info:      value.Info,
 			}
 

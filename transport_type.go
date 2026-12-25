@@ -188,10 +188,9 @@ type (
 		Trace           *events.Event1[TransportTraceEventData]
 	}
 	TransportEvents struct {
-		Routerclose       struct{}
-		Listrnserverclose struct{}
-		Trace             *events.Event1[TransportTraceEventData]
-		Close             struct{}
+		Routerclose struct{}
+		Trace       *events.Event1[TransportTraceEventData]
+		Close       struct{}
 
 		Newproducer       *events.Event1[Producer]
 		Producerclose     *events.Event1[Producer]

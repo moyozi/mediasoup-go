@@ -3,8 +3,7 @@ package mediasoup
 import (
 	"testing"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	dtlstypes "github.com/moyozi/mediasoup/internal/FBS/RTC/DTLS/Types"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -17,10 +16,10 @@ func TestConsumerDumpGetType(t *testing.T) {
 		dump ConsumerDump
 		want string
 	}{
-		{name: "simple", dump: SimpleConsumerDump{Type: "simple"}, want: "simple"},
-		{name: "simulcast", dump: SimulcastConsumerDump{Type: "simulcast"}, want: "simulcast"},
-		{name: "svc", dump: SvcConsumerDump{Type: "svc"}, want: "svc"},
-		{name: "pipe", dump: PipeConsumerDump{Type: "pipe"}, want: "pipe"},
+		{name: "simple", dump: ConsumerDump{Type: "simple"}, want: "simple"},
+		{name: "simulcast", dump: ConsumerDump{Type: "simulcast"}, want: "simulcast"},
+		{name: "svc", dump: ConsumerDump{Type: "svc"}, want: "svc"},
+		{name: "pipe", dump: ConsumerDump{Type: "pipe"}, want: "pipe"},
 	}
 
 	for _, tc := range tests {
@@ -115,9 +114,9 @@ func TestDataConsumerDataProducerPauseSkipsTheObserverEvent(t *testing.T) {
 	observerPauses := 0
 	dc.Observer().On("pause", func(DataConsumerObserverEvents) { observerPauses++ })
 
-	channel.Emit(events.EventName("dc"), &Notification.NotificationT{
+	channel.Emit(events.EventName("dc"), &Notification{
 		HandlerId: "dc",
-		Event:     Notification.EventDATACONSUMER_DATAPRODUCER_PAUSE,
+		Event:     EventDATACONSUMER_DATAPRODUCER_PAUSE,
 	})
 
 	if observerPauses != 0 {
@@ -182,13 +181,13 @@ func TestDataProducerSendResolvesThePpid(t *testing.T) {
 func TestToFbsDtlsFingerprint(t *testing.T) {
 	cases := []struct {
 		algorithm FingerprintAlgorithm
-		want      fbswebrtctransport.FingerprintAlgorithm
+		want      dtlstypes.DtlsFingerprintAlgorithm
 	}{
-		{algorithm: SHA1FingerprintAlgorithm, want: fbswebrtctransport.FingerprintAlgorithmSHA1},
-		{algorithm: SHA224FingerprintAlgorithm, want: fbswebrtctransport.FingerprintAlgorithmSHA224},
-		{algorithm: SHA256FingerprintAlgorithm, want: fbswebrtctransport.FingerprintAlgorithmSHA256},
-		{algorithm: SHA384FingerprintAlgorithm, want: fbswebrtctransport.FingerprintAlgorithmSHA384},
-		{algorithm: SHA512FingerprintAlgorithm, want: fbswebrtctransport.FingerprintAlgorithmSHA512},
+		{algorithm: SHA1FingerprintAlgorithm, want: dtlstypes.DtlsFingerprintAlgorithmSHA1},
+		{algorithm: SHA224FingerprintAlgorithm, want: dtlstypes.DtlsFingerprintAlgorithmSHA224},
+		{algorithm: SHA256FingerprintAlgorithm, want: dtlstypes.DtlsFingerprintAlgorithmSHA256},
+		{algorithm: SHA384FingerprintAlgorithm, want: dtlstypes.DtlsFingerprintAlgorithmSHA384},
+		{algorithm: SHA512FingerprintAlgorithm, want: dtlstypes.DtlsFingerprintAlgorithmSHA512},
 	}
 
 	for _, tc := range cases {
@@ -218,8 +217,8 @@ func TestToFbsDtlsFingerprint(t *testing.T) {
 // TestToDtlsFingerprint verifies the reverse conversion, used when parsing the
 // DTLS parameters the worker sends back.
 func TestToDtlsFingerprint(t *testing.T) {
-	got := ToDtlsFingerprint(&fbswebrtctransport.FingerprintT{
-		Algorithm: fbswebrtctransport.FingerprintAlgorithmSHA256,
+	got := ToDtlsFingerprint(&dtlstypes.DtlsFingerprintT{
+		Algorithm: dtlstypes.DtlsFingerprintAlgorithmSHA256,
 		Value:     "AA:BB:CC",
 	})
 

@@ -95,5 +95,12 @@ func (a *sctpStreamIdAllocator) release(sctpStreamId uint16) {
 		return
 	}
 
+	// Bounds guard: 65535 is the largest uint16 yet the used slice has 65535
+	// entries (index 0..65534), so an out of range id (for example the
+	// "no id allocated" sentinel) would panic while holding the lock.
+	if int(sctpStreamId) >= len(a.used) {
+		return
+	}
+
 	a.used[sctpStreamId] = 0
 }

@@ -28,7 +28,11 @@ type MetricsHooks struct {
 // RPCRequestMetric describes one completed request/response round trip with the
 // mediasoup-worker.
 type RPCRequestMetric struct {
-	// Method is the worker request method name, e.g. "TRANSPORT_PRODUCE".
+	// Method is the worker request method name, e.g. "TransportProduce".
+	//
+	// Since the 3.40 schema the name is the FlatBuffers ChannelRequestBody
+	// enum member (PascalCase) rather than the pre-3.40 SCREAMING_SNAKE
+	// Request.Method one, so a label value changed with the schema upgrade.
 	Method string
 	// Duration is the full wall-clock time spent from sending the request until
 	// a response, rejection, write failure or timeout.
@@ -41,7 +45,9 @@ type RPCRequestMetric struct {
 
 // RPCNotifyMetric describes one notification sent to the worker.
 type RPCNotifyMetric struct {
-	// Event is the worker notification event name, e.g. "WORKER_CLOSE".
+	// Event is the worker notification event name, e.g. "WorkerClose". Like
+	// Method, it follows the FlatBuffers ChannelNotificationBody enum member
+	// naming of the 3.40 schema.
 	Event    string
 	Duration time.Duration
 	Err      error

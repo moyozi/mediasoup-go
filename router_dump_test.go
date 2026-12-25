@@ -3,31 +3,30 @@ package mediasoup
 import (
 	"testing"
 
-	common "github.com/moyozi/mediasoup/internal/FBS/Common"
-	router "github.com/moyozi/mediasoup/internal/FBS/Router"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 )
 
 // TestParseRouterDumpResponse verifies parseRouterDumpResponse() against the
 // Node.js one.
 func TestParseRouterDumpResponse(t *testing.T) {
-	dump := parseRouterDumpResponse(&router.DumpResponseT{
+	dump := parseRouterDumpResponse(&rtc.RouterDumpT{
 		Id:             "router-id",
 		TransportIds:   []string{"transport-1"},
 		RtpObserverIds: []string{"observer-1"},
-		MapProducerIdConsumerIds: []*common.StringStringArrayT{
-			{Key: "producer-1", Values: []string{"consumer-1"}},
+		MapProducerIdConsumerIds: []*rtc.RouterProducerIdConsumerIdsEntryT{
+			{ProducerId: "producer-1", ConsumerIds: []string{"consumer-1"}},
 		},
-		MapConsumerIdProducerId: []*common.StringStringT{
-			{Key: "consumer-1", Value: "producer-1"},
+		MapConsumerIdProducerId: []*rtc.RouterConsumerIdProducerIdEntryT{
+			{ConsumerId: "consumer-1", ProducerId: "producer-1"},
 		},
-		MapProducerIdObserverIds: []*common.StringStringArrayT{
-			{Key: "producer-1", Values: []string{"observer-1"}},
+		MapProducerIdObserverIds: []*rtc.RouterProducerIdObserverIdsEntryT{
+			{ProducerId: "producer-1", ObserverIds: []string{"observer-1"}},
 		},
-		MapDataProducerIdDataConsumerIds: []*common.StringStringArrayT{
-			{Key: "data-producer-1", Values: []string{"data-consumer-1"}},
+		MapDataProducerIdDataConsumerIds: []*rtc.RouterDataProducerIdDataConsumerIdsEntryT{
+			{DataProducerId: "data-producer-1", DataConsumerIds: []string{"data-consumer-1"}},
 		},
-		MapDataConsumerIdDataProducerId: []*common.StringStringT{
-			{Key: "data-consumer-1", Value: "data-producer-1"},
+		MapDataConsumerIdDataProducerId: []*rtc.RouterDataConsumerIdDataProducerIdEntryT{
+			{DataConsumerId: "data-consumer-1", DataProducerId: "data-producer-1"},
 		},
 	})
 
@@ -87,13 +86,13 @@ func TestParseRouterDumpResponse(t *testing.T) {
 // TestParseRouterDumpResponseNilSafety verifies that nil entries in the
 // response do not panic.
 func TestParseRouterDumpResponseNilSafety(t *testing.T) {
-	dump := parseRouterDumpResponse(&router.DumpResponseT{
+	dump := parseRouterDumpResponse(&rtc.RouterDumpT{
 		Id:                               "router-id",
-		MapProducerIdConsumerIds:         []*common.StringStringArrayT{nil},
-		MapConsumerIdProducerId:          []*common.StringStringT{nil},
-		MapProducerIdObserverIds:         []*common.StringStringArrayT{nil},
-		MapDataProducerIdDataConsumerIds: []*common.StringStringArrayT{nil},
-		MapDataConsumerIdDataProducerId:  []*common.StringStringT{nil},
+		MapProducerIdConsumerIds:         []*rtc.RouterProducerIdConsumerIdsEntryT{nil},
+		MapConsumerIdProducerId:          []*rtc.RouterConsumerIdProducerIdEntryT{nil},
+		MapProducerIdObserverIds:         []*rtc.RouterProducerIdObserverIdsEntryT{nil},
+		MapDataProducerIdDataConsumerIds: []*rtc.RouterDataProducerIdDataConsumerIdsEntryT{nil},
+		MapDataConsumerIdDataProducerId:  []*rtc.RouterDataConsumerIdDataProducerIdEntryT{nil},
 	})
 
 	if len(dump.MapProducerIDConsumerIDs) != 0 {

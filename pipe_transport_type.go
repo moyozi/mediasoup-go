@@ -88,7 +88,7 @@ type PipeTransport interface {
 
 	// Get PipeTransport stats
 	// Override
-	GetStats() ([]PipeTransportStat, error)
+	GetStats() ([]any, error)
 
 	// Provide the PipeTransport remote parameters
 	// Override

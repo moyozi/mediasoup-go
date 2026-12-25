@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	fbsRtpParameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/h264"
 )
 
@@ -407,7 +407,7 @@ func GetConsumableRtpParameters(
 		)
 	}
 
-	consumableEncodings := CloneSlice(params.Encodings)
+	consumableEncodings := CloneRtpEncodingParameters(params.Encodings)
 	for i, encoding := range consumableEncodings {
 		encoding.SSRC = &rtpMapping.Encodings[i].MappedSsrc
 		// 清掉对 Consumer 无意义的字段（官方同样删除这三项）。
@@ -490,7 +490,7 @@ func GetConsumerRtpParameters(
 		}
 	}
 
-	consumableCodecs := CloneSlice(consumableRtpParameters.Codecs)
+	consumableCodecs := CloneRtpCodecParameters(consumableRtpParameters.Codecs)
 	rtxSupported := false
 
 	for _, codec := range consumableCodecs {
@@ -605,7 +605,7 @@ func GetConsumerRtpParameters(
 		consumerParams.Encodings = append(consumerParams.Encodings, consumerEncoding)
 	} else {
 
-		consumableEncodings := CloneSlice(consumableRtpParameters.Encodings)
+		consumableEncodings := CloneRtpEncodingParameters(consumableRtpParameters.Encodings)
 		baseSsrc := generateRandomNumber()
 		baseRtxSsrc := generateRandomNumber()
 		for i := range consumableEncodings {
@@ -637,7 +637,7 @@ func GetPipeConsumerRtpParameters(
 		MSID: consumableRtpParameters.MSID,
 	}
 
-	consumableCodecs := CloneSlice(consumableRtpParameters.Codecs)
+	consumableCodecs := CloneRtpCodecParameters(consumableRtpParameters.Codecs)
 	for _, codec := range consumableCodecs {
 		if !enableRtx && IsRtxCodec(codec) {
 			continue
@@ -650,7 +650,7 @@ func GetPipeConsumerRtpParameters(
 		consumableRtpParameters.HeaderExtensions,
 	)
 
-	consumableEncodings := CloneSlice(consumableRtpParameters.Encodings)
+	consumableEncodings := CloneRtpEncodingParameters(consumableRtpParameters.Encodings)
 	baseSsrc := generateRandomNumber()
 	baseRtxSsrc := generateRandomNumber()
 	for i := range consumableEncodings {
@@ -779,8 +779,11 @@ func MatchCodecs(aCodec, bCodec interface{}, strict, modify bool) bool {
 				return false
 			}
 		}
-	case "video/h264":
-	case "video/h264-svc":
+		// Go does NOT fall through an empty case: an empty `case "video/h264":`
+		// would exit the switch and skip the whole H264 check, unlike the
+		// JavaScript switch where `case 'video/h264':` falls into
+		// `case 'video/h264-svc':`. Both mime types share the same body here.
+	case "video/h264", "video/h264-svc":
 		if strict {
 			aPacketizationMode := getParameter(aParams, "packetization-mode", 0)
 			bPacketizationMode := getParameter(bParams, "packetization-mode", 0)
@@ -820,17 +823,17 @@ func MatchCodecs(aCodec, bCodec interface{}, strict, modify bool) bool {
 	return true
 }
 
-func SerializeRtpMapping(a *RtpCodecsEncodingsMapping) *fbsRtpParameters.RtpMappingT {
-	ret := &fbsRtpParameters.RtpMappingT{}
+func SerializeRtpMapping(a *RtpCodecsEncodingsMapping) *rtc.ProducerRtpMappingT {
+	ret := &rtc.ProducerRtpMappingT{}
 	for _, v := range a.Codecs {
-		ret.Codecs = append(ret.Codecs, &fbsRtpParameters.CodecMappingT{
+		ret.Codecs = append(ret.Codecs, &rtc.ProducerRtpCodecMappingT{
 			PayloadType:       v.PayloadType,
 			MappedPayloadType: v.MappedPayloadType,
 		})
 	}
 
 	for _, v := range a.Encodings {
-		i := &fbsRtpParameters.EncodingMappingT{
+		i := &rtc.ProducerRtpEncodingMappingT{
 			Ssrc:       v.Ssrc,
 			MappedSsrc: v.MappedSsrc,
 		}
@@ -1102,20 +1105,29 @@ func ValidateRtcpParameters(rtcp *RtcpParameters) error {
 }
 
 // Helper functions (placeholders for actual implementations)
+//
+// cloneRtpCapabilities / cloneRtpCodecCapability are the value-returning
+// wrappers the ortc code was written against. The actual copy is the
+// hand-written deep clone in clone.go (formerly a gob round trip, which cost
+// ~70µs and ~19KB per call on the Produce/Consume hot path).
 func cloneRtpCapabilities(caps RtpCapabilities) RtpCapabilities {
-	return Clone(caps)
+	return CloneRtpCapabilities(caps)
 }
 
 func cloneRtpCodecCapability(codec RtpCodecCapability) RtpCodecCapability {
-	return Clone(codec)
+	return *cloneRtpCodecCapabilityPtr(&codec)
 }
 
 func findMatchingCodec(
 	codecs []*RtpCodecCapability,
 	mediaCodec *RtpCodecCapability,
 ) *RtpCodecCapability {
+	// Router capabilities are generated with a non-strict match, like the Node.js
+	// generateRouterRtpCapabilities() does (matchCodecs(..., { strict: false })).
+	// H264 packetization/profile parameters in a media codec are negotiated later
+	// against the producer capabilities, not when choosing the supported codec.
 	for _, codec := range codecs {
-		if MatchCodecs(mediaCodec, codec, true, false) {
+		if MatchCodecs(mediaCodec, codec, false, false) {
 			return codec
 		}
 	}

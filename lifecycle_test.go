@@ -6,10 +6,7 @@ import (
 
 	// The package is aliased because the tests below use "consumer" as a
 	// variable name.
-	fbsconsumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
-	dataconsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	fbsproducer "github.com/moyozi/mediasoup/internal/FBS/Producer"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -39,7 +36,7 @@ func lifecycleChannel() *Channel {
 		producerSocket: writer,
 		consumerSocket: reader,
 		sents:          make(map[uint32]*sent),
-		EventEmmiter:   events.New[*Notification.NotificationT](),
+		EventEmmiter:   events.New[*Notification](),
 	}
 
 	return channel
@@ -648,9 +645,9 @@ func TestDataConsumerDataProducerClosedEvent(t *testing.T) {
 	dc.On("dataproducerclose", func(DataConsumerEvents) { dataProducerClose++ })
 	dc.Observer().On("close", func(DataConsumerObserverEvents) { observerClose++ })
 
-	channel.Emit(events.EventName("dc"), &Notification.NotificationT{
+	channel.Emit(events.EventName("dc"), &Notification{
 		HandlerId: "dc",
-		Event:     Notification.EventDATACONSUMER_DATAPRODUCER_CLOSE,
+		Event:     EventDATACONSUMER_DATAPRODUCER_CLOSE,
 	})
 
 	if !dc.Closed() {
@@ -685,9 +682,9 @@ func TestDataConsumerDataProducerPauseResumeNotification(t *testing.T) {
 	dc.On("dataproducerpause", func(DataConsumerEvents) { pauses++ })
 	dc.On("dataproducerresume", func(DataConsumerEvents) { resumes++ })
 
-	channel.Emit(events.EventName("dc"), &Notification.NotificationT{
+	channel.Emit(events.EventName("dc"), &Notification{
 		HandlerId: "dc",
-		Event:     Notification.EventDATACONSUMER_DATAPRODUCER_PAUSE,
+		Event:     EventDATACONSUMER_DATAPRODUCER_PAUSE,
 	})
 
 	if !dc.DataProducerPaused() {
@@ -695,18 +692,18 @@ func TestDataConsumerDataProducerPauseResumeNotification(t *testing.T) {
 	}
 
 	// A duplicated notification must not emit a second event.
-	channel.Emit(events.EventName("dc"), &Notification.NotificationT{
+	channel.Emit(events.EventName("dc"), &Notification{
 		HandlerId: "dc",
-		Event:     Notification.EventDATACONSUMER_DATAPRODUCER_PAUSE,
+		Event:     EventDATACONSUMER_DATAPRODUCER_PAUSE,
 	})
 
 	if pauses != 1 {
 		t.Errorf("dataproducerpause emitted %d times, want 1", pauses)
 	}
 
-	channel.Emit(events.EventName("dc"), &Notification.NotificationT{
+	channel.Emit(events.EventName("dc"), &Notification{
 		HandlerId: "dc",
-		Event:     Notification.EventDATACONSUMER_DATAPRODUCER_RESUME,
+		Event:     EventDATACONSUMER_DATAPRODUCER_RESUME,
 	})
 
 	if dc.DataProducerPaused() {
@@ -741,15 +738,12 @@ func TestDataConsumerMessageNotification(t *testing.T) {
 		}
 	})
 
-	channel.Emit(events.EventName("dc"), &Notification.NotificationT{
+	channel.Emit(events.EventName("dc"), &Notification{
 		HandlerId: "dc",
-		Event:     Notification.EventDATACONSUMER_MESSAGE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyDataConsumer_MessageNotification,
-			Value: &dataconsumer.MessageNotificationT{
-				Ppid: ppidWebRTCString,
-				Data: []byte("hello"),
-			},
+		Event:     EventDATACONSUMER_MESSAGE,
+		Value: &rtc.DataConsumerMessageNotificationT{
+			Ppid: ppidWebRTCString,
+			Data: []byte("hello"),
 		},
 	})
 
@@ -786,14 +780,11 @@ func TestDataConsumerBufferedAmountLowNotification(t *testing.T) {
 		amount = arg.BufferedAmountLow
 	})
 
-	channel.Emit(events.EventName("dc"), &Notification.NotificationT{
+	channel.Emit(events.EventName("dc"), &Notification{
 		HandlerId: "dc",
-		Event:     Notification.EventDATACONSUMER_BUFFERED_AMOUNT_LOW,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyDataConsumer_BufferedAmountLowNotification,
-			Value: &dataconsumer.BufferedAmountLowNotificationT{
-				BufferedAmount: 4096,
-			},
+		Event:     EventDATACONSUMER_BUFFERED_AMOUNT_LOW,
+		Value: &rtc.DataConsumerBufferedAmountLowNotificationT{
+			BufferedAmount: 4096,
 		},
 	})
 
@@ -819,9 +810,9 @@ func TestDataConsumerSctpSendBufferFullNotification(t *testing.T) {
 	full := 0
 	dc.On("sctpsendbufferfull", func(DataConsumerEvents) { full++ })
 
-	channel.Emit(events.EventName("dc"), &Notification.NotificationT{
+	channel.Emit(events.EventName("dc"), &Notification{
 		HandlerId: "dc",
-		Event:     Notification.EventDATACONSUMER_SCTP_SENDBUFFER_FULL,
+		Event:     EventDATACONSUMER_SCTP_SENDBUFFER_FULL,
 	})
 
 	if full != 1 {
@@ -841,9 +832,9 @@ func TestConsumerProducerCloseNotification(t *testing.T) {
 	consumer.On("producerclose", func(ConsumerEvents) { producerClose++ })
 	consumer.Observer().On("close", func(ConsumerObserverEvents) { observerClose++ })
 
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_PRODUCER_CLOSE,
+		Event:     EventCONSUMER_PRODUCER_CLOSE,
 	})
 
 	if !consumer.Closed() {
@@ -863,9 +854,9 @@ func TestConsumerProducerCloseNotification(t *testing.T) {
 	}
 
 	// A second notification on an already closed Consumer must be ignored.
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_PRODUCER_CLOSE,
+		Event:     EventCONSUMER_PRODUCER_CLOSE,
 	})
 
 	if producerClose != 1 {
@@ -884,9 +875,9 @@ func TestConsumerProducerPauseResumeNotification(t *testing.T) {
 	consumer.On("producerpause", func(ConsumerEvents) { pauses++ })
 	consumer.On("producerresume", func(ConsumerEvents) { resumes++ })
 
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_PRODUCER_PAUSE,
+		Event:     EventCONSUMER_PRODUCER_PAUSE,
 	})
 
 	if !consumer.ProducerPaused() {
@@ -894,18 +885,18 @@ func TestConsumerProducerPauseResumeNotification(t *testing.T) {
 	}
 
 	// A duplicated notification must not emit a second event.
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_PRODUCER_PAUSE,
+		Event:     EventCONSUMER_PRODUCER_PAUSE,
 	})
 
 	if pauses != 1 {
 		t.Errorf("producerpause emitted %d times, want 1", pauses)
 	}
 
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_PRODUCER_RESUME,
+		Event:     EventCONSUMER_PRODUCER_RESUME,
 	})
 
 	if consumer.ProducerPaused() {
@@ -940,17 +931,14 @@ func TestConsumerScoreNotification(t *testing.T) {
 		}
 	})
 
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_SCORE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyConsumer_ScoreNotification,
-			Value: &fbsconsumer.ScoreNotificationT{
-				Score: &fbsconsumer.ConsumerScoreT{
-					Score:          9,
-					ProducerScore:  8,
-					ProducerScores: []byte{8},
-				},
+		Event:     EventCONSUMER_SCORE,
+		Value: &rtc.ConsumerScoreNotificationT{
+			Score: &rtc.ConsumerScoreT{
+				Score:          9,
+				ProducerScore:  8,
+				ProducerScores: []byte{8},
 			},
 		},
 	})
@@ -978,16 +966,13 @@ func TestConsumerLayersChangeNotification(t *testing.T) {
 	layersChange := 0
 	consumer.On("layerschange", func(ConsumerEvents) { layersChange++ })
 
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_LAYERS_CHANGE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyConsumer_LayersChangeNotification,
-			Value: &fbsconsumer.LayersChangeNotificationT{
-				Layers: &fbsconsumer.ConsumerLayersT{
-					SpatialLayer:  2,
-					TemporalLayer: new(byte(1)),
-				},
+		Event:     EventCONSUMER_LAYERS_CHANGE,
+		Value: &rtc.ConsumerLayersChangeNotificationT{
+			Layers: &rtc.ConsumerLayersT{
+				SpatialLayer:  2,
+				TemporalLayer: new(byte(1)),
 			},
 		},
 	})
@@ -1005,13 +990,10 @@ func TestConsumerLayersChangeNotification(t *testing.T) {
 	// still emitted, with zeroed layers — the Node.js implementation calls
 	// `this.safeEmit('layerschange', layers)` unconditionally, so consumers
 	// relying on it to detect "no layers any more" would otherwise hang.
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_LAYERS_CHANGE,
-		Body: &Notification.BodyT{
-			Type:  Notification.BodyConsumer_LayersChangeNotification,
-			Value: &fbsconsumer.LayersChangeNotificationT{},
-		},
+		Event:     EventCONSUMER_LAYERS_CHANGE,
+		Value:     &rtc.ConsumerLayersChangeNotificationT{},
 	})
 
 	if consumer.CurrentLayers() != nil {
@@ -1037,13 +1019,10 @@ func TestConsumerRtpNotification(t *testing.T) {
 		got = append([]byte(nil), arg.RTP.Bytes()...)
 	})
 
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_RTP,
-		Body: &Notification.BodyT{
-			Type:  Notification.BodyConsumer_RtpNotification,
-			Value: &fbsconsumer.RtpNotificationT{Data: []byte{0x80, 0x01, 0x02}},
-		},
+		Event:     EventCONSUMER_RTP,
+		Value:     &rtc.ConsumerRtpNotificationT{Data: []byte{0x80, 0x01, 0x02}},
 	})
 
 	if len(got) != 3 || got[0] != 0x80 {
@@ -1067,16 +1046,13 @@ func TestProducerScoreNotificationEvents(t *testing.T) {
 		}
 	})
 
-	channel.Emit(events.EventName("producer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("producer-id"), &Notification{
 		HandlerId: "producer-id",
-		Event:     Notification.EventPRODUCER_SCORE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyProducer_ScoreNotification,
-			Value: &fbsproducer.ScoreNotificationT{
-				Scores: []*fbsproducer.ScoreT{
-					{EncodingIdx: 0, Ssrc: 1111, Score: 10, Rid: "r0"},
-					{EncodingIdx: 1, Ssrc: 2222, Score: 9},
-				},
+		Event:     EventPRODUCER_SCORE,
+		Value: &rtc.ProducerScoreNotificationT{
+			Scores: []*rtc.ProducerScoreT{
+				{EncodingIdx: 0, Ssrc: 1111, Score: 10, Rid: "r0"},
+				{EncodingIdx: 1, Ssrc: 2222, Score: 9},
 			},
 		},
 	})
@@ -1119,16 +1095,13 @@ func TestProducerVideoOrientationChangeNotification(t *testing.T) {
 		}
 	})
 
-	channel.Emit(events.EventName("producer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("producer-id"), &Notification{
 		HandlerId: "producer-id",
-		Event:     Notification.EventPRODUCER_VIDEO_ORIENTATION_CHANGE,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyProducer_VideoOrientationChangeNotification,
-			Value: &fbsproducer.VideoOrientationChangeNotificationT{
-				Camera:   true,
-				Flip:     false,
-				Rotation: 90,
-			},
+		Event:     EventPRODUCER_VIDEO_ORIENTATION_CHANGE,
+		Value: &rtc.ProducerVideoOrientationChangeNotificationT{
+			Camera:   true,
+			Flip:     false,
+			Rotation: 90,
 		},
 	})
 

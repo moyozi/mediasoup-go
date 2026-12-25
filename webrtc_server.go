@@ -4,9 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	webrtcserver "github.com/moyozi/mediasoup/internal/FBS/WebRtcServer"
-	worker "github.com/moyozi/mediasoup/internal/FBS/Worker"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -45,10 +43,16 @@ func (w *webRtcServerImpl) Closed() bool {
 }
 
 func (w *webRtcServerImpl) AppData() WebRtcServerAppData {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+
 	return w.appData
 }
 
 func (w *webRtcServerImpl) SetAppData(appData WebRtcServerAppData) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
 	w.appData = appData
 }
 
@@ -62,10 +66,10 @@ func (w *webRtcServerImpl) Close() {
 	}
 
 	w.channel.Request(
-		Request.MethodWORKER_WEBRTCSERVER_CLOSE,
-		&Request.BodyT{
-			Type:  Request.BodyWorker_CloseWebRtcServerRequest,
-			Value: &worker.CloseWebRtcServerRequestT{WebRtcServerId: w.Id()},
+		rtc.ChannelRequestBodyWorkerCloseWebRtcServer,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyWorkerCloseWebRtcServer,
+			Value: &rtc.WorkerCloseWebRtcServerRequestT{WebRtcServerId: w.Id()},
 		},
 		w.Id(),
 	)
@@ -120,19 +124,22 @@ func (w *webRtcServerImpl) HandleWebRtcTransport(webRtcTransport WebRtcTransport
 }
 
 func (w *webRtcServerImpl) Dump() (WebRtcServerDump, error) {
-	resp, err := w.channel.Request(Request.MethodWEBRTCSERVER_DUMP, nil, w.webRtcServerId)
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyWebRtcServerDump, nil, w.webRtcServerId)
 	if err != nil {
 		return WebRtcServerDump{}, err
 	}
 
-	data := resp.Body.Value.(*webrtcserver.DumpResponseT)
+	data, err := bodyAs[rtc.WebRtcServerDumpT](resp)
+	if err != nil {
+		return WebRtcServerDump{}, err
+	}
 
 	return parseWebRtcServerDump(data), nil
 }
 
 // parseWebRtcServerDump mirrors parseWebRtcServerDump() of the Node.js
 // WebRtcServer module.
-func parseWebRtcServerDump(data *webrtcserver.DumpResponseT) WebRtcServerDump {
+func parseWebRtcServerDump(data *rtc.WebRtcServerDumpT) WebRtcServerDump {
 	dump := WebRtcServerDump{
 		ID:                 data.Id,
 		WebRtcTransportIDs: data.WebRtcTransportIds,

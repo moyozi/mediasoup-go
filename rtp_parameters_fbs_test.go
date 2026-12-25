@@ -3,7 +3,7 @@ package mediasoup
 import (
 	"testing"
 
-	fbsrtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	rtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP/Types"
 )
 
 // TestToFBSHeaderExtensionUri verifies every RtpHeaderExtensionUri maps to its
@@ -12,36 +12,36 @@ import (
 func TestToFBSHeaderExtensionUri(t *testing.T) {
 	cases := []struct {
 		uri  RtpHeaderExtensionUri
-		want fbsrtpparameters.RtpHeaderExtensionUri
+		want rtptypes.RtpHeaderExtensionUriType
 	}{
-		{MIDRtpHeaderExtensionUri, fbsrtpparameters.RtpHeaderExtensionUriMid},
-		{RTPStreamIDRtpHeaderExtensionUri, fbsrtpparameters.RtpHeaderExtensionUriRtpStreamId},
+		{MIDRtpHeaderExtensionUri, rtptypes.RtpHeaderExtensionUriTypeMID},
+		{RTPStreamIDRtpHeaderExtensionUri, rtptypes.RtpHeaderExtensionUriTypeRTP_STREAM_ID},
 		{
 			RepairedRTPStreamIDRtpHeaderExtensionUri,
-			fbsrtpparameters.RtpHeaderExtensionUriRepairRtpStreamId,
+			rtptypes.RtpHeaderExtensionUriTypeREPAIRED_RTP_STREAM_ID,
 		},
-		{SSRCAudioLevelRtpHeaderExtensionUri, fbsrtpparameters.RtpHeaderExtensionUriSsrcAudioLevel},
+		{SSRCAudioLevelRtpHeaderExtensionUri, rtptypes.RtpHeaderExtensionUriTypeSSRC_AUDIO_LEVEL},
 		{
 			DependencyDescriptorRtpHeaderExtensionUri,
-			fbsrtpparameters.RtpHeaderExtensionUriDependencyDescriptor,
+			rtptypes.RtpHeaderExtensionUriTypeDEPENDENCY_DESCRIPTOR,
 		},
 		{
 			VideoOrientationRtpHeaderExtensionUri,
-			fbsrtpparameters.RtpHeaderExtensionUriVideoOrientation,
+			rtptypes.RtpHeaderExtensionUriTypeVIDEO_ORIENTATION,
 		},
 		{
 			TransportWideCC01RtpHeaderExtensionUri,
-			fbsrtpparameters.RtpHeaderExtensionUriTransportWideCcDraft01,
+			rtptypes.RtpHeaderExtensionUriTypeTRANSPORT_WIDE_CC_01,
 		},
-		{AbsSendTimeRtpHeaderExtensionUri, fbsrtpparameters.RtpHeaderExtensionUriAbsSendTime},
+		{AbsSendTimeRtpHeaderExtensionUri, rtptypes.RtpHeaderExtensionUriTypeABS_SEND_TIME},
 		{
 			AbsCaptureTimeRtpHeaderExtensionUri,
-			fbsrtpparameters.RtpHeaderExtensionUriAbsCaptureTime,
+			rtptypes.RtpHeaderExtensionUriTypeABS_CAPTURE_TIME,
 		},
-		{PlayoutDelayRtpHeaderExtensionUri, fbsrtpparameters.RtpHeaderExtensionUriPlayoutDelay},
+		{PlayoutDelayRtpHeaderExtensionUri, rtptypes.RtpHeaderExtensionUriTypePLAYOUT_DELAY},
 		{
 			MediasoupPacketIDRtpHeaderExtensionUri,
-			fbsrtpparameters.RtpHeaderExtensionUriMediasoupPacketId,
+			rtptypes.RtpHeaderExtensionUriTypeMEDIASOUP_PACKET_ID,
 		},
 	}
 
@@ -113,26 +113,26 @@ func TestToFBSParametersSupportedTypes(t *testing.T) {
 		t.Fatalf("ToFBSParameters() returned %d parameters, want 3", len(params))
 	}
 
-	byName := make(map[string]*fbsrtpparameters.ParameterT, len(params))
+	byName := make(map[string]*rtptypes.KeyValueParametersEntryT, len(params))
 	for _, param := range params {
-		byName[param.Name] = param
+		byName[param.Key] = param
 	}
 
-	if got := byName["int"]; got == nil || got.Value.Type != fbsrtpparameters.ValueInteger32 {
+	if got := byName["int"]; got == nil || got.Value.Type != rtptypes.KeyValueParametersValueKeyValueParametersInteger {
 		t.Errorf("int parameter = %+v, want ValueInteger32", got)
-	} else if v, ok := got.Value.Value.(*fbsrtpparameters.Integer32T); !ok || v.Value != 10 {
+	} else if v, ok := got.Value.Value.(*rtptypes.KeyValueParametersIntegerT); !ok || v.Value != 10 {
 		t.Errorf("int parameter value = %v, want 10", got.Value.Value)
 	}
 
-	if got := byName["float"]; got == nil || got.Value.Type != fbsrtpparameters.ValueDouble {
+	if got := byName["float"]; got == nil || got.Value.Type != rtptypes.KeyValueParametersValueKeyValueParametersDouble {
 		t.Errorf("float parameter = %+v, want ValueDouble", got)
-	} else if v, ok := got.Value.Value.(*fbsrtpparameters.DoubleT); !ok || v.Value != 1.5 {
+	} else if v, ok := got.Value.Value.(*rtptypes.KeyValueParametersDoubleT); !ok || v.Value != 1.5 {
 		t.Errorf("float parameter value = %v, want 1.5", got.Value.Value)
 	}
 
-	if got := byName["str"]; got == nil || got.Value.Type != fbsrtpparameters.ValueString {
+	if got := byName["str"]; got == nil || got.Value.Type != rtptypes.KeyValueParametersValueKeyValueParametersString {
 		t.Errorf("str parameter = %+v, want ValueString", got)
-	} else if v, ok := got.Value.Value.(*fbsrtpparameters.StringT); !ok || v.Value != "abc" {
+	} else if v, ok := got.Value.Value.(*rtptypes.KeyValueParametersStringT); !ok || v.Value != "abc" {
 		t.Errorf("str parameter value = %v, want abc", got.Value.Value)
 	}
 }
@@ -156,8 +156,8 @@ func TestToFBSParametersUnsupportedTypesAreSkipped(t *testing.T) {
 		)
 	}
 
-	if params[0].Name != "valid" {
-		t.Errorf("kept parameter = %q, want valid", params[0].Name)
+	if params[0].Key != "valid" {
+		t.Errorf("kept parameter = %q, want valid", params[0].Key)
 	}
 }
 
@@ -246,40 +246,37 @@ func TestToFBSParametersJSONNumbers(t *testing.T) {
 		"scale": float64(1.5),
 	})
 
-	byName := make(map[string]*fbsrtpparameters.ParameterT, len(params))
+	byName := make(map[string]*rtptypes.KeyValueParametersEntryT, len(params))
 	for _, param := range params {
-		byName[param.Name] = param
+		byName[param.Key] = param
 	}
 
-	if got := byName["apt"]; got == nil || got.Value.Type != fbsrtpparameters.ValueInteger32 {
+	if got := byName["apt"]; got == nil || got.Value.Type != rtptypes.KeyValueParametersValueKeyValueParametersInteger {
 		t.Errorf("apt parameter = %+v, want ValueInteger32", got)
-	} else if v, ok := got.Value.Value.(*fbsrtpparameters.Integer32T); !ok || v.Value != 96 {
+	} else if v, ok := got.Value.Value.(*rtptypes.KeyValueParametersIntegerT); !ok || v.Value != 96 {
 		t.Errorf("apt parameter value = %v, want 96", got.Value.Value)
 	}
 
-	if got := byName["scale"]; got == nil || got.Value.Type != fbsrtpparameters.ValueDouble {
+	if got := byName["scale"]; got == nil || got.Value.Type != rtptypes.KeyValueParametersValueKeyValueParametersDouble {
 		t.Errorf("scale parameter = %+v, want ValueDouble", got)
 	}
 }
 
 // TestFBSValueEnumMatchesWorker guards the FlatBuffers union numbering against
-// the mediasoup-worker binary: Integer32, Double and String are 2, 3 and 4.
+// the mediasoup-worker binary. The 3.40 schema keeps only NONE, Integer, Double
+// and String: bool and the integer array members are gone.
 func TestFBSValueEnumMatchesWorker(t *testing.T) {
-	if fbsrtpparameters.ValueNONE != 0 ||
-		fbsrtpparameters.ValueBoolean != 1 ||
-		fbsrtpparameters.ValueInteger32 != 2 ||
-		fbsrtpparameters.ValueDouble != 3 ||
-		fbsrtpparameters.ValueString != 4 ||
-		fbsrtpparameters.ValueInteger32Array != 5 {
+	if rtptypes.KeyValueParametersValueNONE != 0 ||
+		rtptypes.KeyValueParametersValueKeyValueParametersInteger != 1 ||
+		rtptypes.KeyValueParametersValueKeyValueParametersDouble != 2 ||
+		rtptypes.KeyValueParametersValueKeyValueParametersString != 3 {
 		t.Fatalf(
 			"FBS RtpParameters.Value enum does not match worker: %v",
-			[]fbsrtpparameters.Value{
-				fbsrtpparameters.ValueNONE,
-				fbsrtpparameters.ValueBoolean,
-				fbsrtpparameters.ValueInteger32,
-				fbsrtpparameters.ValueDouble,
-				fbsrtpparameters.ValueString,
-				fbsrtpparameters.ValueInteger32Array,
+			[]rtptypes.KeyValueParametersValue{
+				rtptypes.KeyValueParametersValueNONE,
+				rtptypes.KeyValueParametersValueKeyValueParametersInteger,
+				rtptypes.KeyValueParametersValueKeyValueParametersDouble,
+				rtptypes.KeyValueParametersValueKeyValueParametersString,
 			},
 		)
 	}

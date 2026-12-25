@@ -4,9 +4,7 @@ import (
 	"sync"
 	"testing"
 
-	fbsconsumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	"github.com/moyozi/mediasoup/internal/FBS/Response"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -28,7 +26,7 @@ func TestChannelSentSetResponseIsIdempotent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.setResponse(&Response.ResponseT{Id: 1, Accepted: true})
+			s.setResponse(&rtc.ChannelRequestResponseT{Id: 1})
 		}()
 	}
 	wg.Wait() // 不 panic 即通过
@@ -52,7 +50,7 @@ func TestChannelCloseRacesWithResponse(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		// 应答先到
-		channel.processRespone(&Response.ResponseT{Id: 42, Accepted: true})
+		channel.processRespone(&rtc.ChannelRequestResponseT{Id: 42})
 	}()
 	go func() {
 		defer wg.Done()
@@ -76,7 +74,7 @@ func TestChannelsSentResponseReadableAfterFinish(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		s.setResponse(&Response.ResponseT{Id: 7, Accepted: true})
+		s.setResponse(&rtc.ChannelRequestResponseT{Id: 7})
 		close(done)
 	}()
 
@@ -106,13 +104,10 @@ func TestConsumerLayersChangeNilLayersStillEmits(t *testing.T) {
 		lastLayers = arg.LayersChange.Arg1
 	})
 
-	channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+	channel.Emit(events.EventName("consumer-id"), &Notification{
 		HandlerId: "consumer-id",
-		Event:     Notification.EventCONSUMER_LAYERS_CHANGE,
-		Body: &Notification.BodyT{
-			Type:  Notification.BodyConsumer_LayersChangeNotification,
-			Value: &fbsconsumer.LayersChangeNotificationT{},
-		},
+		Event:     EventCONSUMER_LAYERS_CHANGE,
+		Value:     &rtc.ConsumerLayersChangeNotificationT{},
 	})
 
 	if emitted != 1 {

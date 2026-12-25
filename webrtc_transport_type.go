@@ -209,7 +209,7 @@ type (
 
 		// Get WebRtcTransport stats
 		// Override
-		GetStats() ([]WebRtcTransportStat, error)
+		GetStats() ([]any, error)
 
 		// Provide the WebRtcTransport remote parameters
 		// Override

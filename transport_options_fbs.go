@@ -1,7 +1,8 @@
 package mediasoup
 
 import (
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	sctptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SCTP/Types"
 )
 
 // SCTP option defaults, mirroring the mediasoup Node.js ones.
@@ -15,16 +16,16 @@ const (
 )
 
 // toFbsSctpZeroChecksum converts a SctpZeroChecksum into its FBS counterpart.
-func toFbsSctpZeroChecksum(value SctpZeroChecksum) transport.SctpZeroChecksum {
+func toFbsSctpZeroChecksum(value SctpZeroChecksum) sctptypes.SctpZeroChecksum {
 	switch value {
 	case SctpOverDtlsZeroChecksum:
-		return transport.SctpZeroChecksumSCTP_OVER_DTLS
+		return sctptypes.SctpZeroChecksumSCTP_OVER_DTLS
 	case TrustedNetworkZeroChecksum:
-		return transport.SctpZeroChecksumTRUSTED_NETWORK
+		return sctptypes.SctpZeroChecksumTRUSTED_NETWORK
 	case NoneZeroChecksum:
-		return transport.SctpZeroChecksumNONE
+		return sctptypes.SctpZeroChecksumNONE
 	default:
-		return transport.SctpZeroChecksumNONE
+		return sctptypes.SctpZeroChecksumNONE
 	}
 }
 
@@ -47,11 +48,11 @@ type baseSctpOptions struct {
 // given base transport options.
 func buildFbsTransportOptions(
 	direct bool,
-	opts *transport.OptionsT,
+	opts *rtc.TransportOptionsT,
 	sctp *baseSctpOptions,
-) *transport.OptionsT {
+) *rtc.TransportOptionsT {
 	if opts == nil {
-		opts = &transport.OptionsT{}
+		opts = &rtc.TransportOptionsT{}
 	}
 	opts.Direct = direct
 

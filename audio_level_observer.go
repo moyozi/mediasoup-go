@@ -1,8 +1,7 @@
 package mediasoup
 
 import (
-	fbsaudiolevelobserver "github.com/moyozi/mediasoup/internal/FBS/AudioLevelObserver"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -45,10 +44,13 @@ func (a *audioLevelObserverImpl) Observer() AudioLevelObserverObserver {
 }
 
 func (a *audioLevelObserverImpl) handleWorkerNotifications() {
-	a.channel.On(events.EventName(a.rtpObserverId), func(arg *Notification.NotificationT) {
+	a.channel.On(events.EventName(a.rtpObserverId), func(arg *Notification) {
 		switch arg.Event {
-		case Notification.EventAUDIOLEVELOBSERVER_VOLUMES:
-			value := arg.Body.Value.(*fbsaudiolevelobserver.VolumesNotificationT)
+		case EventAUDIOLEVELOBSERVER_VOLUMES:
+			value, ok := notifyBodyAs[rtc.AudioLevelObserverVolumesNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			// Get the corresponding Producer instance and remove entries with
 			// no Producer (it may have been closed in the meanwhile).
@@ -69,7 +71,7 @@ func (a *audioLevelObserverImpl) handleWorkerNotifications() {
 				a.Emit("volumes", AudioLevelObserverEvents{Volumes: events.NewEvent1(volumes)})
 				a.observer.Emit("volumes", AudioLevelObserverObserverEvents{Volumes: events.NewEvent1(volumes)})
 			}
-		case Notification.EventAUDIOLEVELOBSERVER_SILENCE:
+		case EventAUDIOLEVELOBSERVER_SILENCE:
 			a.Emit("silence", AudioLevelObserverEvents{Silence: struct{}{}})
 			a.observer.Emit("silence", AudioLevelObserverObserverEvents{Silence: struct{}{}})
 		}

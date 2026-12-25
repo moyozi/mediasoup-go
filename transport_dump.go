@@ -4,20 +4,16 @@ import (
 	"strconv"
 	"strings"
 
-	common "github.com/moyozi/mediasoup/internal/FBS/Common"
-	fbsdirecttransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
-	fbspipetransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
-	fbsplaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
-	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
-	fbssctpparameters "github.com/moyozi/mediasoup/internal/FBS/SctpParameters"
-	fbssrtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
-	fbswebrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	rtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP/Types"
+	sctptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SCTP/Types"
+	srtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SRTP/Types"
+	transporttypes "github.com/moyozi/mediasoup/internal/FBS/RTC/TransportTypes"
 )
 
 // parseBaseTransportDump mirrors parseBaseTransportDump() of the Node.js
 // Transport module.
-func parseBaseTransportDump(binary *transport.DumpT) BaseTransportDump {
+func parseBaseTransportDump(binary *rtc.TransportBaseDumpT) BaseTransportDump {
 	dump := BaseTransportDump{}
 
 	if binary == nil {
@@ -40,7 +36,7 @@ func parseBaseTransportDump(binary *transport.DumpT) BaseTransportDump {
 			struct {
 				Key   int
 				Value string
-			}{Key: int(kv.Key), Value: kv.Value},
+			}{Key: int(kv.Ssrc), Value: kv.ConsumerId},
 		)
 	}
 
@@ -54,12 +50,12 @@ func parseBaseTransportDump(binary *transport.DumpT) BaseTransportDump {
 			struct {
 				Key   int
 				Value string
-			}{Key: int(kv.Key), Value: kv.Value},
+			}{Key: int(kv.Ssrc), Value: kv.ConsumerId},
 		)
 	}
 
 	dump.RecvRTPHeaderExtensions = parseRecvRtpHeaderExtensions(
-		binary.RecvRtpHeaderExtensions,
+		binary.RecvRtpExtensionMapping,
 	)
 	dump.RTPListener = parseRtpListenerDump(binary.RtpListener)
 	dump.MaxSendMessageSize = binary.MaxSendMessageSize
@@ -69,7 +65,7 @@ func parseBaseTransportDump(binary *transport.DumpT) BaseTransportDump {
 
 	if binary.SctpState != nil {
 		sctpState := SctpState(
-			strings.ToLower(fbssctpassociation.EnumNamesSctpState[*binary.SctpState]),
+			strings.ToLower(sctptypes.EnumNamesSctpState[*binary.SctpState]),
 		)
 		dump.SCTPState = &sctpState
 	}
@@ -87,7 +83,7 @@ func parseBaseTransportDump(binary *transport.DumpT) BaseTransportDump {
 				struct {
 					Key   int
 					Value string
-				}{Key: int(kv.Key), Value: kv.Value},
+				}{Key: int(kv.StreamId), Value: kv.DataProducerId},
 			)
 		}
 
@@ -104,7 +100,7 @@ func parseBaseTransportDump(binary *transport.DumpT) BaseTransportDump {
 	for _, traceEventType := range binary.TraceEventTypes {
 		dump.TraceEventTypes = append(
 			dump.TraceEventTypes,
-			strings.ToLower(transport.EnumNamesTraceEventType[traceEventType]),
+			strings.ToLower(transporttypes.EnumNamesTraceEventType[traceEventType]),
 		)
 	}
 
@@ -113,7 +109,7 @@ func parseBaseTransportDump(binary *transport.DumpT) BaseTransportDump {
 
 // toSctpParameters converts a FBS SctpParameters into the public type.
 func toSctpParameters(
-	params *fbssctpparameters.SctpParametersT,
+	params *sctptypes.SctpParametersT,
 ) *SctpParameters {
 	if params == nil {
 		return nil
@@ -133,7 +129,7 @@ func toSctpParameters(
 // parseRecvRtpHeaderExtensions mirrors parseRecvRtpHeaderExtensions() of the
 // Node.js Transport module.
 func parseRecvRtpHeaderExtensions(
-	binary *transport.RecvRtpHeaderExtensionsT,
+	binary *rtptypes.ExtensionMappingT,
 ) RecvRtpHeaderExtensions {
 	extensions := RecvRtpHeaderExtensions{}
 
@@ -171,7 +167,7 @@ func parseRecvRtpHeaderExtensions(
 
 // parseRtpListenerDump mirrors parseRtpListenerDump() of the Node.js Transport
 // module.
-func parseRtpListenerDump(binary *transport.RtpListenerT) RtpListenerDump {
+func parseRtpListenerDump(binary *rtc.RtpListenerDumpT) RtpListenerDump {
 	dump := RtpListenerDump{}
 
 	if binary == nil {
@@ -186,7 +182,7 @@ func parseRtpListenerDump(binary *transport.RtpListenerT) RtpListenerDump {
 		dump.SSRCTable = append(dump.SSRCTable, struct {
 			Key   int
 			Value string
-		}{Key: int(kv.Key), Value: kv.Value})
+		}{Key: int(kv.Ssrc), Value: kv.ProducerId})
 	}
 
 	for _, kv := range binary.MidTable {
@@ -197,7 +193,7 @@ func parseRtpListenerDump(binary *transport.RtpListenerT) RtpListenerDump {
 		dump.MIDTable = append(dump.MIDTable, struct {
 			Key   int
 			Value string
-		}{Key: int(midTableKeyToUint32(kv.Key)), Value: kv.Value})
+		}{Key: int(midTableKeyToUint32(kv.Mid)), Value: kv.ProducerId})
 	}
 
 	for _, kv := range binary.RidTable {
@@ -208,7 +204,7 @@ func parseRtpListenerDump(binary *transport.RtpListenerT) RtpListenerDump {
 		dump.RIDTable = append(dump.RIDTable, struct {
 			Key   int
 			Value string
-		}{Key: int(midTableKeyToUint32(kv.Key)), Value: kv.Value})
+		}{Key: int(midTableKeyToUint32(kv.Rid)), Value: kv.ProducerId})
 	}
 
 	return dump
@@ -228,7 +224,7 @@ func midTableKeyToUint32(key string) uint32 {
 
 // parseWebRtcTransportDump mirrors parseWebRtcTransportDumpResponse() of the
 // Node.js WebRtcTransport module.
-func parseWebRtcTransportDump(binary *fbswebrtctransport.DumpResponseT) WebRtcTransportDump {
+func parseWebRtcTransportDump(binary *rtc.WebRtcTransportDumpT) WebRtcTransportDump {
 	dump := WebRtcTransportDump{
 		BaseTransportDump: parseBaseTransportDump(binary.Base),
 		// Always "controlled".
@@ -294,7 +290,7 @@ func parseWebRtcTransportDump(binary *fbswebrtctransport.DumpResponseT) WebRtcTr
 
 // parsePlainTransportDump mirrors parsePlainTransportDumpResponse() of the
 // Node.js PlainTransport module.
-func parsePlainTransportDump(binary *fbsplaintransport.DumpResponseT) PlainTransportDump {
+func parsePlainTransportDump(binary *rtc.PlainTransportDumpT) PlainTransportDump {
 	dump := PlainTransportDump{
 		BaseTransportDump: parseBaseTransportDump(binary.Base),
 		RTCPMux:           binary.RtcpMux,
@@ -315,7 +311,7 @@ func parsePlainTransportDump(binary *fbsplaintransport.DumpResponseT) PlainTrans
 
 // parsePipeTransportDump mirrors parsePipeTransportDumpResponse() of the
 // Node.js PipeTransport module.
-func parsePipeTransportDump(binary *fbspipetransport.DumpResponseT) PipeTransportDump {
+func parsePipeTransportDump(binary *rtc.PipeTransportDumpT) PipeTransportDump {
 	dump := PipeTransportDump{
 		BaseTransportDump: parseBaseTransportDump(binary.Base),
 		RTX:               binary.Rtx,
@@ -334,7 +330,7 @@ func parsePipeTransportDump(binary *fbspipetransport.DumpResponseT) PipeTranspor
 
 // parseDirectTransportDump mirrors parseDirectTransportDumpResponse() of the
 // Node.js DirectTransport module.
-func parseDirectTransportDump(binary *fbsdirecttransport.DumpResponseT) DirectTransportDump {
+func parseDirectTransportDump(binary *rtc.DirectTransportDumpT) DirectTransportDump {
 	return DirectTransportDump{
 		BaseTransportDump: parseBaseTransportDump(binary.Base),
 	}
@@ -342,7 +338,7 @@ func parseDirectTransportDump(binary *fbsdirecttransport.DumpResponseT) DirectTr
 
 // toSrtpParameters converts a FBS SrtpParameters into SrtpParameters.
 func toSrtpParameters(
-	parameters *fbssrtpparameters.SrtpParametersT,
+	parameters *srtptypes.SrtpParametersT,
 ) *SrtpParameters {
 	if parameters == nil {
 		return nil
@@ -350,12 +346,8 @@ func toSrtpParameters(
 
 	return &SrtpParameters{
 		CryptoSuite: SrtpCryptoSuite(
-			fbssrtpparameters.EnumNamesSrtpCryptoSuite[parameters.CryptoSuite],
+			srtptypes.EnumNamesSrtpCryptoSuite[parameters.CryptoSuite],
 		),
 		KeyBase64: parameters.KeyBase64,
 	}
 }
-
-// Ensure the Common package stays imported, since parseBaseTransportDump reads
-// Common.Uint32String / Common.StringString tables.
-var _ = common.Uint32StringT{}

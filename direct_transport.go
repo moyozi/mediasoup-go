@@ -1,10 +1,7 @@
 package mediasoup
 
 import (
-	directtransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 	"log/slog"
 	"strings"
@@ -79,27 +76,36 @@ func (d *directTransportImpl) Observer() (_ DirectTransportObserver) {
 // Dump DirectTransport
 // Override
 func (w *directTransportImpl) Dump() (_ DirectTransportDump, _ error) {
-	resp, err := w.channel.Request(Request.MethodTRANSPORT_DUMP, &Request.BodyT{Type: Request.BodyNONE}, w.transportId)
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyTransportDump, &rtc.ChannelRequestBodyT{
+		Type:  rtc.ChannelRequestBodyTransportDump,
+		Value: &rtc.TransportDumpRequestT{},
+	}, w.transportId)
 	if err != nil {
 		return DirectTransportDump{}, err
 	}
 
-	data := resp.Body.Value.(*directtransport.DumpResponseT)
+	data, err := bodyAs[rtc.DirectTransportDumpT](resp)
+	if err != nil {
+		return DirectTransportDump{}, err
+	}
 
 	return parseDirectTransportDump(data), nil
 }
 
 // Get DirectTransport stats
 // Override
-func (w *directTransportImpl) GetStats() (_ []DirectTransportStat, _ error) {
-	resp, err := w.channel.Request(Request.MethodTRANSPORT_GET_STATS, nil, w.transportId)
+func (w *directTransportImpl) GetStats() (_ []any, _ error) {
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyTransportGetStats, nil, w.transportId)
 	if err != nil {
 		return nil, err
 	}
 
-	stats := resp.Body.Value.(*directtransport.GetStatsResponseT)
+	stats, err := bodyAs[rtc.StatsCollectorGetStatsResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 
-	return []DirectTransportStat{parseDirectTransportGetStatsResponse(stats)}, nil
+	return statsFromFbs(stats), nil
 }
 
 // NO-OP method in DirectTransport
@@ -114,31 +120,42 @@ func (w *directTransportImpl) SendRtcp(rtcpPacket []byte) {
 	// The body of the SEND_RTCP notification is a Transport
 	// SendRtcpNotification, so the DirectTransport one must not be used here:
 	// the FlatBuffers packer would panic on the type mismatch.
-	notify := &transport.SendRtcpNotificationT{Data: rtcpPacket}
+	notify := &rtc.TransportSendRtcpNotificationT{Data: rtcpPacket}
 	w.channel.Notify(
-		Notification.EventTRANSPORT_SEND_RTCP,
-		&Notification.BodyT{Type: Notification.BodyTransport_SendRtcpNotification, Value: notify},
+		EventTRANSPORT_SEND_RTCP,
+		notify,
 		w.transportId,
 	)
 }
 func (w *directTransportImpl) handleWorkerNotifications() {
-	w.channel.On(events.EventName(w.transportId), func(arg *Notification.NotificationT) {
+	w.channel.On(events.EventName(w.transportId), func(arg *Notification) {
 
 		switch arg.Event {
-		case Notification.EventDIRECTTRANSPORT_RTCP:
+		case EventDIRECTTRANSPORT_RTCP:
 			if w.closed.Load() {
 				break
 			}
-			value := arg.Body.Value.(*directtransport.RtcpNotificationT)
+			value, ok := notifyBodyAs[rtc.DirectTransportRtcpNotificationT](arg)
+			if !ok {
+				break
+			}
 			w.Emit("rtcp", DirectTransportEvents{RTCP: events.NewEvent1(value.Data)})
+			// The Node.js handler also emits the observer event.
+			w.observer.Emit(
+				"rtcp",
+				DirectTransportObserverEvents{RTCP: events.NewEvent1(value.Data)},
+			)
 
-		case Notification.EventTRANSPORT_TRACE:
-			value := arg.Body.Value.(*transport.TraceNotificationT)
+		case EventTRANSPORT_TRACE:
+			value, ok := notifyBodyAs[rtc.TransportTraceNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			trace := &TransportTraceEventData{
 				Type:      TransportTraceEventType(strings.ToLower(value.Type.String())),
 				Timestamp: value.Timestamp,
-				Direction: traceDirection(value.Direction),
+				Direction: traceDirection(byte(value.Direction)),
 				Info:      value.Info,
 			}
 

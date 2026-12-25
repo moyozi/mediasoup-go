@@ -1,8 +1,7 @@
 package mediasoup
 
 import (
-	fbsactivespeakerobserver "github.com/moyozi/mediasoup/internal/FBS/ActiveSpeakerObserver"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -45,10 +44,13 @@ func (a *activeSpeakerObserverImpl) Observer() ActiveSpeakerObserverObserver {
 
 }
 func (a *activeSpeakerObserverImpl) handleWorkerNotifications() {
-	a.channel.On(events.EventName(a.rtpObserverId), func(arg *Notification.NotificationT) {
+	a.channel.On(events.EventName(a.rtpObserverId), func(arg *Notification) {
 		switch arg.Event {
-		case Notification.EventACTIVESPEAKEROBSERVER_DOMINANT_SPEAKER:
-			value := arg.Body.Value.(*fbsactivespeakerobserver.DominantSpeakerNotificationT)
+		case EventACTIVESPEAKEROBSERVER_DOMINANT_SPEAKER:
+			value, ok := notifyBodyAs[rtc.ActiveSpeakerObserverDominantSpeakerNotificationT](arg)
+			if !ok {
+				break
+			}
 			producer := a.getProducerById(value.ProducerId)
 			if producer == nil {
 				break

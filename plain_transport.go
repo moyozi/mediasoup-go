@@ -1,12 +1,9 @@
 package mediasoup
 
 import (
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	plaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	srtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	srtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SRTP/Types"
 	"github.com/moyozi/mediasoup/internal/events"
 	"strings"
 	"sync"
@@ -162,33 +159,42 @@ func (p *plainTransportImpl) RouterClosed() {
 // Dump PlainTransport
 // Override
 func (w *plainTransportImpl) Dump() (_ PlainTransportDump, _ error) {
-	resp, err := w.channel.Request(Request.MethodTRANSPORT_DUMP, &Request.BodyT{Type: Request.BodyNONE}, w.transportId)
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyTransportDump, &rtc.ChannelRequestBodyT{
+		Type:  rtc.ChannelRequestBodyTransportDump,
+		Value: &rtc.TransportDumpRequestT{},
+	}, w.transportId)
 	if err != nil {
 		return PlainTransportDump{}, err
 	}
 
-	data := resp.Body.Value.(*plaintransport.DumpResponseT)
+	data, err := bodyAs[rtc.PlainTransportDumpT](resp)
+	if err != nil {
+		return PlainTransportDump{}, err
+	}
 
 	return parsePlainTransportDump(data), nil
 }
 
 // Get PlainTransport stats
 // Override
-func (w *plainTransportImpl) GetStats() (_ []PlainTransportStat, _ error) {
-	resp, err := w.channel.Request(Request.MethodTRANSPORT_GET_STATS, nil, w.transportId)
+func (w *plainTransportImpl) GetStats() (_ []any, _ error) {
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyTransportGetStats, nil, w.transportId)
 	if err != nil {
 		return nil, err
 	}
 
-	stats := resp.Body.Value.(*plaintransport.GetStatsResponseT)
+	stats, err := bodyAs[rtc.StatsCollectorGetStatsResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 
-	return []PlainTransportStat{parsePlainTransportGetStatsResponse(stats)}, nil
+	return statsFromFbs(stats), nil
 }
 
 // Provide the PlainTransport remote parameters
 // Override
 func (w *plainTransportImpl) Connect(params *PlainTransportConnectParams) (_ error) {
-	req := &plaintransport.ConnectRequestT{}
+	req := &rtc.PlainTransportConnectRequestT{}
 	if params.IP != nil {
 		req.Ip = *params.IP
 	}
@@ -196,16 +202,19 @@ func (w *plainTransportImpl) Connect(params *PlainTransportConnectParams) (_ err
 	req.Port = params.Port
 	req.RtcpPort = params.RTCPPort
 	if params.SRTPParameters != nil {
-		req.SrtpParameters = &srtpparameters.SrtpParametersT{
-			CryptoSuite: srtpparameters.EnumValuesSrtpCryptoSuite[string(params.SRTPParameters.CryptoSuite)],
+		req.SrtpParameters = &srtptypes.SrtpParametersT{
+			CryptoSuite: srtptypes.EnumValuesSrtpCryptoSuite[string(params.SRTPParameters.CryptoSuite)],
 			KeyBase64:   params.SRTPParameters.KeyBase64,
 		}
 	}
-	resp, err := w.channel.Request(Request.MethodPLAINTRANSPORT_CONNECT, &Request.BodyT{Type: Request.BodyPlainTransport_ConnectRequest, Value: req}, w.transportId)
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyPlainTransportConnect, &rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyPlainTransportConnect, Value: req}, w.transportId)
 	if err != nil {
 		return err
 	}
-	resp2 := resp.Body.Value.(*plaintransport.ConnectResponseT)
+	resp2, err := bodyAs[rtc.PlainTransportConnectResponseT](resp)
+	if err != nil {
+		return err
+	}
 	if resp2.Tuple != nil || resp2.RtcpTuple != nil {
 		w.tupleMu.Lock()
 		if resp2.Tuple != nil {
@@ -229,10 +238,13 @@ func (w *plainTransportImpl) Connect(params *PlainTransportConnectParams) (_ err
 }
 
 func (w *plainTransportImpl) handleWorkerNotifications() {
-	w.channel.On(events.EventName(w.transportId), func(arg *Notification.NotificationT) {
+	w.channel.On(events.EventName(w.transportId), func(arg *Notification) {
 		switch arg.Event {
-		case Notification.EventPLAINTRANSPORT_TUPLE:
-			value := arg.Body.Value.(*plaintransport.TupleNotificationT)
+		case EventPLAINTRANSPORT_TUPLE:
+			value, ok := notifyBodyAs[rtc.PlainTransportTupleNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			tuple := toTransportTuple(value.Tuple)
 			w.tupleMu.Lock()
@@ -241,8 +253,11 @@ func (w *plainTransportImpl) handleWorkerNotifications() {
 			w.Emit("tuple", PlainTransportEvents{Tuple: events.NewEvent1(*tuple)})
 			w.observer.Emit("tuple", PlainTransportObserverEvents{Tuple: events.NewEvent1(*tuple)})
 
-		case Notification.EventPLAINTRANSPORT_RTCP_TUPLE:
-			value := arg.Body.Value.(*plaintransport.RtcpTupleNotificationT)
+		case EventPLAINTRANSPORT_RTCP_TUPLE:
+			value, ok := notifyBodyAs[rtc.PlainTransportRtcpTupleNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			tuple := toTransportTuple(value.Tuple)
 			w.tupleMu.Lock()
@@ -250,16 +265,22 @@ func (w *plainTransportImpl) handleWorkerNotifications() {
 			w.tupleMu.Unlock()
 			w.Emit("rtcptuple", PlainTransportEvents{RTCPTuple: events.NewEvent1(*tuple)})
 			w.observer.Emit("rtcptuple", PlainTransportObserverEvents{RTCPTuple: events.NewEvent1(*tuple)})
-		case Notification.EventTRANSPORT_SCTP_STATE_CHANGE:
-			value := arg.Body.Value.(*transport.SctpStateChangeNotificationT)
+		case EventTRANSPORT_SCTP_STATE_CHANGE:
+			value, ok := notifyBodyAs[rtc.TransportSctpStateChangeNotificationT](arg)
+			if !ok {
+				break
+			}
 			s := SctpState(strings.ToLower(value.SctpState.String()))
 			w.stateMu.Lock()
 			w.data.sctpState = s
 			w.stateMu.Unlock()
 			w.Emit("sctpstatechange", PlainTransportEvents{SctpStateChange: events.NewEvent1(s)})
 			w.observer.Emit("sctpstatechange", PlainTransportObserverEvents{SctpStateChange: events.NewEvent1(s)})
-		case Notification.EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
-			value := arg.Body.Value.(*transport.SctpNegotiatedCapabilitiesNotificationT)
+		case EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
+			value, ok := notifyBodyAs[rtc.TransportSctpNegotiatedCapabilitiesNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			var sctpNegotiatedCapabilities SctpNegotiatedCapabilities
 			if value.NegotiatedCapabilities != nil {
@@ -274,13 +295,16 @@ func (w *plainTransportImpl) handleWorkerNotifications() {
 			w.stateMu.Unlock()
 
 			w.HandleSctpNegotiatedCapabilities(sctpNegotiatedCapabilities)
-		case Notification.EventTRANSPORT_TRACE:
-			value := arg.Body.Value.(*transport.TraceNotificationT)
+		case EventTRANSPORT_TRACE:
+			value, ok := notifyBodyAs[rtc.TransportTraceNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			trace := &TransportTraceEventData{
 				Type:      TransportTraceEventType(strings.ToLower(value.Type.String())),
 				Timestamp: value.Timestamp,
-				Direction: traceDirection(value.Direction),
+				Direction: traceDirection(byte(value.Direction)),
 				Info:      value.Info,
 			}
 

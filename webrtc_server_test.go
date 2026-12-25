@@ -3,22 +3,22 @@ package mediasoup
 import (
 	"testing"
 
-	fbswebrtcserver "github.com/moyozi/mediasoup/internal/FBS/WebRtcServer"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 )
 
 // TestParseWebRtcServerDump verifies the WebRtcServer dump parsing, mirroring
 // parseWebRtcServerDump() of the Node.js WebRtcServer module.
 func TestParseWebRtcServerDump(t *testing.T) {
-	dump := parseWebRtcServerDump(&fbswebrtcserver.DumpResponseT{
+	dump := parseWebRtcServerDump(&rtc.WebRtcServerDumpT{
 		Id: "webrtc-server-id",
-		UdpSockets: []*fbswebrtcserver.IpPortT{
+		UdpSockets: []*rtc.WebRtcServerIpPortT{
 			{Ip: "0.0.0.0", Port: 44444},
 		},
-		TcpServers: []*fbswebrtcserver.IpPortT{
+		TcpServers: []*rtc.WebRtcServerIpPortT{
 			{Ip: "0.0.0.0", Port: 44445},
 		},
 		WebRtcTransportIds: []string{"transport-1", "transport-2"},
-		LocalIceUsernameFragments: []*fbswebrtcserver.IceUserNameFragmentT{
+		LocalIceUsernameFragments: []*rtc.WebRtcServerIceUserNameFragmentT{
 			{LocalIceUsernameFragment: "ufrag", WebRtcTransportId: "transport-1"},
 		},
 	})
@@ -64,11 +64,11 @@ func TestParseWebRtcServerDump(t *testing.T) {
 // nil entries in the lists, which the FlatBuffers decoder can produce for a
 // partially filled vector.
 func TestParseWebRtcServerDumpSkipsNilEntries(t *testing.T) {
-	dump := parseWebRtcServerDump(&fbswebrtcserver.DumpResponseT{
+	dump := parseWebRtcServerDump(&rtc.WebRtcServerDumpT{
 		Id:                        "webrtc-server-id",
-		UdpSockets:                []*fbswebrtcserver.IpPortT{nil},
-		TcpServers:                []*fbswebrtcserver.IpPortT{nil},
-		LocalIceUsernameFragments: []*fbswebrtcserver.IceUserNameFragmentT{nil},
+		UdpSockets:                []*rtc.WebRtcServerIpPortT{nil},
+		TcpServers:                []*rtc.WebRtcServerIpPortT{nil},
+		LocalIceUsernameFragments: []*rtc.WebRtcServerIceUserNameFragmentT{nil},
 	})
 
 	if len(dump.UDPSockets) != 0 {

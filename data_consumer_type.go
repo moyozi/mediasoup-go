@@ -35,15 +35,6 @@ type DataConsumerDump struct {
 	BufferedAmountLowThreshold int
 }
 
-type DataConsumerStat struct {
-	Type           string
-	Timestamp      int
-	Label          string
-	Protocol       string
-	MessagesSent   int
-	BytesSent      int
-	BufferedAmount int
-}
 type MessageItem struct {
 	Ppid int
 	Data []byte
@@ -120,7 +111,7 @@ type DataConsumer interface {
 	Dump() (DataConsumerDump, error)
 
 	// Get DataConsumer stats
-	GetStats() ([]DataConsumerStat, error)
+	GetStats() ([]any, error)
 
 	// Pause the DataConsumer
 	Pause() error

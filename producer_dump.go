@@ -3,12 +3,13 @@ package mediasoup
 import (
 	"strings"
 
-	fbsproducer "github.com/moyozi/mediasoup/internal/FBS/Producer"
-	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	producertypes "github.com/moyozi/mediasoup/internal/FBS/RTC/ProducerTypes"
+	rtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP/Types"
 )
 
 // parseProducerDump mirrors parseProducerDump() of the Node.js Producer module.
-func parseProducerDump(data *fbsproducer.DumpResponseT) ProducerDump {
+func parseProducerDump(data *rtc.ProducerDumpT) ProducerDump {
 	dump := ProducerDump{
 		ID:     data.Id,
 		Kind:   MediaKind("video"),
@@ -16,7 +17,7 @@ func parseProducerDump(data *fbsproducer.DumpResponseT) ProducerDump {
 		Paused: data.Paused,
 	}
 
-	if data.Kind == rtpparameters.MediaKindAUDIO {
+	if data.Kind == rtptypes.MediaKindAUDIO {
 		dump.Kind = AudioMediaKind
 	}
 
@@ -35,7 +36,7 @@ func parseProducerDump(data *fbsproducer.DumpResponseT) ProducerDump {
 	for _, traceEventType := range data.TraceEventTypes {
 		dump.TraceEventTypes = append(
 			dump.TraceEventTypes,
-			producerTraceEventTypeFromFbs(fbsproducer.TraceEventType(traceEventType)),
+			producerTraceEventTypeFromFbs(producertypes.TraceEventType(traceEventType)),
 		)
 	}
 
@@ -44,7 +45,7 @@ func parseProducerDump(data *fbsproducer.DumpResponseT) ProducerDump {
 
 // parseRtpMapping mirrors parseRtpMapping() of the Node.js
 // rtpMappingFbsUtils module.
-func parseRtpMapping(data *rtpparameters.RtpMappingT) RtpCodecsEncodingsMapping {
+func parseRtpMapping(data *rtc.ProducerRtpMappingT) RtpCodecsEncodingsMapping {
 	mapping := RtpCodecsEncodingsMapping{}
 
 	for _, codec := range data.Codecs {
@@ -90,19 +91,19 @@ func parseRtpMapping(data *rtpparameters.RtpMappingT) RtpCodecsEncodingsMapping 
 
 // producerTraceEventTypeFromFbs converts a FBS Producer.TraceEventType into the
 // lower case string used by the Node.js implementation.
-func producerTraceEventTypeFromFbs(traceType fbsproducer.TraceEventType) string {
+func producerTraceEventTypeFromFbs(traceType producertypes.TraceEventType) string {
 	switch traceType {
-	case fbsproducer.TraceEventTypeKEYFRAME:
+	case producertypes.TraceEventTypeKEYFRAME:
 		return "keyframe"
-	case fbsproducer.TraceEventTypeFIR:
+	case producertypes.TraceEventTypeFIR:
 		return "fir"
-	case fbsproducer.TraceEventTypeNACK:
+	case producertypes.TraceEventTypeNACK:
 		return "nack"
-	case fbsproducer.TraceEventTypePLI:
+	case producertypes.TraceEventTypePLI:
 		return "pli"
-	case fbsproducer.TraceEventTypeRTP:
+	case producertypes.TraceEventTypeRTP:
 		return "rtp"
-	case fbsproducer.TraceEventTypeSR:
+	case producertypes.TraceEventTypeSR:
 		return "sr"
 	default:
 		return ""

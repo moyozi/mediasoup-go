@@ -5,8 +5,7 @@ import (
 	"os"
 	"testing"
 
-	fbsNotification "github.com/moyozi/mediasoup/internal/FBS/Notification"
-	fbsResponse "github.com/moyozi/mediasoup/internal/FBS/Response"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -35,7 +34,7 @@ func okChannel(t *testing.T) *Channel {
 	ch := &Channel{
 		producerSocket: reqW,
 		sents:          make(map[uint32]*sent),
-		EventEmmiter:   events.New[*fbsNotification.NotificationT](),
+		EventEmmiter:   events.New[*Notification](),
 	}
 
 	go func() { _, _ = io.Copy(io.Discard, reqR) }()
@@ -46,7 +45,7 @@ func okChannel(t *testing.T) *Channel {
 			ch.sentsMutex.Lock()
 			for id, s := range ch.sents {
 				if s.getResponse() == nil {
-					s.setResponse(&fbsResponse.ResponseT{Id: id, Accepted: true})
+					s.setResponse(&rtc.ChannelRequestResponseT{Id: id})
 				}
 			}
 			ch.sentsMutex.Unlock()

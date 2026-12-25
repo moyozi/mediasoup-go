@@ -73,11 +73,31 @@ func e2eSendRTPPackets(p Producer, payloadType byte, ssrc uint32, count int) {
 	}
 }
 
-func e2eWaitProducerPackets(t *testing.T, p Producer, minPackets int, timeout time.Duration) []ProducerStat {
+// e2eFirstStat returns the first stat of type T in a getStats() result.
+//
+// Since mediasoup 3.40 getStats() returns a list of tagged stats objects whose
+// members and order depend on the worker, so callers look them up by concrete
+// type instead of assuming an index.
+func e2eFirstStat[T any](stats []any) (T, bool) {
+	var zero T
+	for _, stat := range stats {
+		if typed, ok := stat.(T); ok {
+			return typed, true
+		}
+	}
+	return zero, false
+}
+
+type e2eProducerMediaStats struct {
+	Inbound InboundRtpStats
+	Codec   CodecStats
+}
+
+func e2eWaitProducerPackets(t *testing.T, p Producer, minPackets int, timeout time.Duration) e2eProducerMediaStats {
 	t.Helper()
 
 	deadline := time.Now().Add(timeout)
-	var last []ProducerStat
+	var last []any
 
 	for time.Now().Before(deadline) {
 		stats, err := p.GetStats()
@@ -86,16 +106,19 @@ func e2eWaitProducerPackets(t *testing.T, p Producer, minPackets int, timeout ti
 		}
 		last = stats
 
-		for _, stat := range stats {
-			if int(stat.PacketCount) >= minPackets {
-				return stats
+		if inbound, ok := e2eFirstStat[InboundRtpStats](stats); ok &&
+			int(inbound.PacketsReceived) >= minPackets {
+			codec, ok := e2eFirstStat[CodecStats](stats)
+			if !ok {
+				t.Fatalf("producer.GetStats() = %+v, want a CodecStats", stats)
 			}
+			return e2eProducerMediaStats{Inbound: inbound, Codec: codec}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
 	t.Fatalf("producer stats never reached %d packets: %+v", minPackets, last)
-	return nil
+	return e2eProducerMediaStats{}
 }
 
 func e2eFreeUDPPort(t *testing.T) uint16 {

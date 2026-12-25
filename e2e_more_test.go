@@ -159,7 +159,7 @@ func TestE2EPlainTransport(t *testing.T) {
 		t.Errorf("Dump().ID = %q, want %q", dump.ID, transport.ID())
 	}
 
-	var stats []PlainTransportStat
+	var stats []any
 
 	runWithTimeout(t, "plainTransport.GetStats()", func() {
 		stats, err = transport.GetStats()
@@ -214,7 +214,7 @@ func TestE2EPipeTransport(t *testing.T) {
 		t.Errorf("Dump().ID = %q, want %q", dump.ID, transport.ID())
 	}
 
-	var stats []PipeTransportStat
+	var stats []any
 
 	runWithTimeout(t, "pipeTransport.GetStats()", func() {
 		stats, err = transport.GetStats()
@@ -262,7 +262,7 @@ func TestE2EDirectTransport(t *testing.T) {
 		t.Errorf("Dump().ID = %q, want %q", dump.ID, transport.ID())
 	}
 
-	var stats []DirectTransportStat
+	var stats []any
 
 	runWithTimeout(t, "directTransport.GetStats()", func() {
 		stats, err = transport.GetStats()
@@ -522,10 +522,6 @@ func TestE2EConsumerLifecycle(t *testing.T) {
 
 	if err != nil {
 		t.Fatalf("Dump() error = %v", err)
-	}
-
-	if dump == nil {
-		t.Fatal("Dump() = nil")
 	}
 
 	if got := dump.GetType(); got != string(SimpleConsumerType) {

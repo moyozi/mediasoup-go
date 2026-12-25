@@ -4,10 +4,7 @@ import (
 	"sync"
 	"testing"
 
-	fbsconsumer "github.com/moyozi/mediasoup/internal/FBS/Consumer"
-	fbsdataconsumer "github.com/moyozi/mediasoup/internal/FBS/DataConsumer"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	fbsproducer "github.com/moyozi/mediasoup/internal/FBS/Producer"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -41,35 +38,27 @@ func TestStateRacesConsumer(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < raceIterations; i++ {
-			channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+			channel.Emit(events.EventName("consumer-id"), &Notification{
 				HandlerId: "consumer-id",
-				Event:     Notification.EventCONSUMER_SCORE,
-				Body: &Notification.BodyT{
-					Type: Notification.BodyConsumer_ScoreNotification,
-					Value: &fbsconsumer.ScoreNotificationT{
-						Score: &fbsconsumer.ConsumerScoreT{Score: byte(i % 10)},
-					},
+				Event:     EventCONSUMER_SCORE,
+				Value: &rtc.ConsumerScoreNotificationT{
+					Score: &rtc.ConsumerScoreT{Score: byte(i % 10)},
 				},
 			})
-			channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+			channel.Emit(events.EventName("consumer-id"), &Notification{
 				HandlerId: "consumer-id",
-				Event:     Notification.EventCONSUMER_LAYERS_CHANGE,
-				Body: &Notification.BodyT{
-					Type: Notification.BodyConsumer_LayersChangeNotification,
-					Value: &fbsconsumer.LayersChangeNotificationT{
-						Layers: &fbsconsumer.ConsumerLayersT{SpatialLayer: byte(i % 3)},
-					},
+				Event:     EventCONSUMER_LAYERS_CHANGE,
+				Value: &rtc.ConsumerLayersChangeNotificationT{
+					Layers: &rtc.ConsumerLayersT{SpatialLayer: byte(i % 3)},
 				},
 			})
-			channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+			channel.Emit(events.EventName("consumer-id"), &Notification{
 				HandlerId: "consumer-id",
-				Event:     Notification.EventCONSUMER_PRODUCER_PAUSE,
-				Body:      &Notification.BodyT{Type: Notification.BodyNONE},
+				Event:     EventCONSUMER_PRODUCER_PAUSE,
 			})
-			channel.Emit(events.EventName("consumer-id"), &Notification.NotificationT{
+			channel.Emit(events.EventName("consumer-id"), &Notification{
 				HandlerId: "consumer-id",
-				Event:     Notification.EventCONSUMER_PRODUCER_RESUME,
-				Body:      &Notification.BodyT{Type: Notification.BodyNONE},
+				Event:     EventCONSUMER_PRODUCER_RESUME,
 			})
 		}
 		close(stop)
@@ -110,14 +99,11 @@ func TestStateRacesProducer(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < raceIterations; i++ {
-			channel.Emit(events.EventName("producer-id"), &Notification.NotificationT{
+			channel.Emit(events.EventName("producer-id"), &Notification{
 				HandlerId: "producer-id",
-				Event:     Notification.EventPRODUCER_SCORE,
-				Body: &Notification.BodyT{
-					Type: Notification.BodyProducer_ScoreNotification,
-					Value: &fbsproducer.ScoreNotificationT{
-						Scores: []*fbsproducer.ScoreT{{Score: byte(i % 10)}},
-					},
+				Event:     EventPRODUCER_SCORE,
+				Value: &rtc.ProducerScoreNotificationT{
+					Scores: []*rtc.ProducerScoreT{{Score: byte(i % 10)}},
 				},
 			})
 		}
@@ -155,24 +141,19 @@ func TestStateRacesDataConsumer(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < raceIterations; i++ {
-			channel.Emit(events.EventName("data-consumer-id"), &Notification.NotificationT{
+			channel.Emit(events.EventName("data-consumer-id"), &Notification{
 				HandlerId: "data-consumer-id",
-				Event:     Notification.EventDATACONSUMER_DATAPRODUCER_PAUSE,
-				Body:      &Notification.BodyT{Type: Notification.BodyNONE},
+				Event:     EventDATACONSUMER_DATAPRODUCER_PAUSE,
 			})
-			channel.Emit(events.EventName("data-consumer-id"), &Notification.NotificationT{
+			channel.Emit(events.EventName("data-consumer-id"), &Notification{
 				HandlerId: "data-consumer-id",
-				Event:     Notification.EventDATACONSUMER_DATAPRODUCER_RESUME,
-				Body:      &Notification.BodyT{Type: Notification.BodyNONE},
+				Event:     EventDATACONSUMER_DATAPRODUCER_RESUME,
 			})
-			channel.Emit(events.EventName("data-consumer-id"), &Notification.NotificationT{
+			channel.Emit(events.EventName("data-consumer-id"), &Notification{
 				HandlerId: "data-consumer-id",
-				Event:     Notification.EventDATACONSUMER_BUFFERED_AMOUNT_LOW,
-				Body: &Notification.BodyT{
-					Type: Notification.BodyDataConsumer_BufferedAmountLowNotification,
-					Value: &fbsdataconsumer.BufferedAmountLowNotificationT{
-						BufferedAmount: uint32(i),
-					},
+				Event:     EventDATACONSUMER_BUFFERED_AMOUNT_LOW,
+				Value: &rtc.DataConsumerBufferedAmountLowNotificationT{
+					BufferedAmount: uint32(i),
 				},
 			})
 		}
@@ -251,4 +232,4 @@ func testDataConsumer(channel *Channel, transportId, dataConsumerId string) Data
 	)
 }
 
-var _ = fbsproducer.ScoreT{}
+var _ = rtc.ProducerScoreT{}

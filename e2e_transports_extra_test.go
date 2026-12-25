@@ -36,8 +36,8 @@ func TestE2EDirectTransportProducerSend(t *testing.T) {
 	e2eSendRTPPackets(producer, payloadType, ssrc, 5)
 
 	stats := e2eWaitProducerPackets(t, producer, 5, 2*time.Second)
-	if stats[0].ByteCount == 0 {
-		t.Error("Producer.GetStats().ByteCount = 0, want received bytes")
+	if stats.Inbound.BytesReceived == 0 {
+		t.Error("Producer.GetStats().BytesReceived = 0, want received bytes")
 	}
 }
 
@@ -144,8 +144,8 @@ func TestE2EPlainTransportRTPRoundTrip(t *testing.T) {
 	}
 
 	stats := e2eWaitProducerPackets(t, producer, 10, 2*time.Second)
-	if stats[0].ByteCount == 0 {
-		t.Error("source producer ByteCount = 0, want bytes from UDP socket")
+	if stats.Inbound.BytesReceived == 0 {
+		t.Error("source producer BytesReceived = 0, want bytes from UDP socket")
 	}
 
 	// Comedia must have learned the remote tuple.
@@ -288,7 +288,7 @@ func TestE2EPipeTransportSRTPBetweenWorkers(t *testing.T) {
 	e2eSendRTPPackets(producer, payloadType, ssrc, 10)
 
 	stats := e2eWaitProducerPackets(t, pipeProducer, 10, 3*time.Second)
-	if stats[0].ByteCount == 0 {
-		t.Error("SRTP piped producer ByteCount = 0, want received bytes")
+	if stats.Inbound.BytesReceived == 0 {
+		t.Error("SRTP piped producer BytesReceived = 0, want received bytes")
 	}
 }

@@ -38,47 +38,17 @@ type ConsumerLayers struct {
 	TemporalLayer *byte
 }
 
-type ConsumerDump interface {
-	// This is a union type in TypeScript, represented as an interface in Go
-	GetType() string
-}
-
-type SimpleConsumerDump struct {
-	BaseConsumerDump
-	Type      string
-	RTPStream RtpStreamDump
-}
-
-func (s SimpleConsumerDump) GetType() string { return s.Type }
-
-type SimulcastConsumerDump struct {
-	BaseConsumerDump
-	Type                   string
-	RTPStream              RtpStreamDump
-	PreferredSpatialLayer  int
-	TargetSpatialLayer     int
-	CurrentSpatialLayer    int
-	PreferredTemporalLayer int
-	TargetTemporalLayer    int
-	CurrentTemporalLayer   int
-}
-
-func (s SimulcastConsumerDump) GetType() string { return s.Type }
-
-type SvcConsumerDump SimulcastConsumerDump
-
-func (s SvcConsumerDump) GetType() string { return s.Type }
-
-type PipeConsumerDump struct {
-	BaseConsumerDump
-	Type       string
-	RTPStreams []RtpStreamDump
-}
-
-func (s PipeConsumerDump) GetType() string { return s.Type }
-
-type BaseConsumerDump struct {
+// ConsumerDump is the dump of a Consumer.
+//
+// The pre-3.40 schema had a different dump table per consumer type (simple,
+// simulcast, svc, pipe) which this package exposed as an interface with four
+// implementations. The 3.40 schema has a single ConsumerDump table carrying
+// every field, and the Node.js ConsumerDump type is now a single object too, so
+// this is a plain struct with all of them. Which fields are meaningful depends
+// on Type, as in Node.js.
+type ConsumerDump struct {
 	ID                         string
+	Type                       string
 	ProducerID                 string
 	Kind                       MediaKind
 	RTPParameters              RtpParameters
@@ -88,12 +58,21 @@ type BaseConsumerDump struct {
 	Paused                     bool
 	ProducerPaused             bool
 	Priority                   int
+	RTPStreams                 []RtpStreamDump
+	PreferredSpatialLayer      int
+	TargetSpatialLayer         int
+	CurrentSpatialLayer        int
+	PreferredTemporalLayer     int
+	TargetTemporalLayer        int
+	CurrentTemporalLayer       int
 }
 
+// GetType returns the consumer type, mirroring the Node.js dump.type field.
+func (d ConsumerDump) GetType() string { return d.Type }
+
 type RtpStreamDump struct {
-	Params    RtpStreamParametersDump
-	Score     int
-	RTXStream *RtxStreamDump
+	Params RtpStreamParametersDump
+	Score  int
 }
 
 type RtpStreamParametersDump struct {
@@ -113,24 +92,6 @@ type RtpStreamParametersDump struct {
 	UseDtx         bool
 	SpatialLayers  int
 	TemporalLayers int
-}
-
-type RtxStreamDump struct {
-	Params RtxStreamParameters
-}
-
-type RtxStreamParameters struct {
-	SSRC        int
-	PayloadType int
-	MimeType    string
-	ClockRate   int
-	RRID        *string
-	Cname       string
-}
-
-type ConsumerStat struct {
-	// Assuming RtpStreamSendStats is a struct, placeholder here
-	RtpStreamSendStats
 }
 
 type ConsumerTraceEventType string
@@ -233,7 +194,7 @@ type Consumer interface {
 	Dump() (ConsumerDump, error)
 
 	// Get Consumer stats
-	GetStats() ([]interface{}, error) // Could be more specific with a union type
+	GetStats() ([]any, error)
 
 	// Pause the Consumer
 	Pause() error

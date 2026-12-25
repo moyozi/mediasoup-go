@@ -5,10 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	dataproducer "github.com/moyozi/mediasoup/internal/FBS/DataProducer"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -122,9 +119,9 @@ func (d *dataProducerImpl) Close() {
 		return
 	}
 	d.channel.RemoveAllListeners(events.EventName(d.dataProducerId))
-	d.channel.Request(Request.MethodTRANSPORT_CLOSE_DATAPRODUCER, &Request.BodyT{
-		Type:  Request.BodyTransport_CloseDataProducerRequest,
-		Value: &transport.CloseDataProducerRequestT{DataProducerId: d.dataProducerId},
+	d.channel.Request(rtc.ChannelRequestBodyTransportCloseDataProducer, &rtc.ChannelRequestBodyT{
+		Type:  rtc.ChannelRequestBodyTransportCloseDataProducer,
+		Value: &rtc.TransportCloseDataProducerRequestT{DataProducerId: d.dataProducerId},
 	}, d.transportId)
 
 	d.Emit("@close", DataProducerEvents{AtClose: struct{}{}})
@@ -143,31 +140,37 @@ func (d *dataProducerImpl) TransportClosed() {
 
 // Dump DataProducer
 func (d *dataProducerImpl) Dump() (_ DataProducerDump, _ error) {
-	resp, err := d.channel.Request(Request.MethodDATAPRODUCER_DUMP, nil, d.dataProducerId)
+	resp, err := d.channel.Request(rtc.ChannelRequestBodyDataProducerDump, nil, d.dataProducerId)
 	if err != nil {
 		return DataProducerDump{}, err
 	}
 
-	data := resp.Body.Value.(*dataproducer.DumpResponseT)
+	data, err := bodyAs[rtc.DataProducerDumpT](resp)
+	if err != nil {
+		return DataProducerDump{}, err
+	}
 
 	return parseDataProducerDumpResponse(data), nil
 }
 
 // Get DataProducer stats
-func (d *dataProducerImpl) GetStats() (_ []DataProducerStat, _ error) {
-	resp, err := d.channel.Request(Request.MethodDATAPRODUCER_GET_STATS, nil, d.dataProducerId)
+func (d *dataProducerImpl) GetStats() (_ []any, _ error) {
+	resp, err := d.channel.Request(rtc.ChannelRequestBodyDataProducerGetStats, nil, d.dataProducerId)
 	if err != nil {
 		return nil, err
 	}
 
-	data := resp.Body.Value.(*dataproducer.GetStatsResponseT)
+	data, err := bodyAs[rtc.StatsCollectorGetStatsResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 
-	return []DataProducerStat{parseDataProducerStats(data)}, nil
+	return statsFromFbs(data), nil
 }
 
 // parseDataProducerDumpResponse mirrors parseDataProducerDumpResponse() of the
 // Node.js DataProducer module.
-func parseDataProducerDumpResponse(data *dataproducer.DumpResponseT) DataProducerDump {
+func parseDataProducerDumpResponse(data *rtc.DataProducerDumpT) DataProducerDump {
 	dump := DataProducerDump{
 		ID:       data.Id,
 		Type:     DataProducerType(strings.ToLower(data.Type.String())),
@@ -188,22 +191,9 @@ func parseDataProducerDumpResponse(data *dataproducer.DumpResponseT) DataProduce
 	return dump
 }
 
-// parseDataProducerStats mirrors parseDataProducerStats() of the Node.js
-// DataProducer module.
-func parseDataProducerStats(data *dataproducer.GetStatsResponseT) DataProducerStat {
-	return DataProducerStat{
-		Type:             "data-producer",
-		Timestamp:        int(data.Timestamp),
-		Label:            data.Label,
-		Protocol:         data.Protocol,
-		MessagesReceived: int(data.MessagesReceived),
-		BytesReceived:    int(data.BytesReceived),
-	}
-}
-
 // Pause the DataProducer
 func (d *dataProducerImpl) Pause() (_ error) {
-	if _, err := d.channel.Request(Request.MethodDATAPRODUCER_PAUSE, nil, d.dataProducerId); err != nil {
+	if _, err := d.channel.Request(rtc.ChannelRequestBodyDataProducerPause, nil, d.dataProducerId); err != nil {
 		return err
 	}
 
@@ -215,7 +205,7 @@ func (d *dataProducerImpl) Pause() (_ error) {
 
 // Resume the DataProducer
 func (d *dataProducerImpl) Resume() (_ error) {
-	if _, err := d.channel.Request(Request.MethodDATAPRODUCER_RESUME, nil, d.dataProducerId); err != nil {
+	if _, err := d.channel.Request(rtc.ChannelRequestBodyDataProducerResume, nil, d.dataProducerId); err != nil {
 		return err
 	}
 
@@ -256,16 +246,17 @@ func (d *dataProducerImpl) Send(
 
 	messagePpid, message := resolveDataPpid(message, isString, ppid)
 
-	d.channel.Notify(Notification.EventDATAPRODUCER_SEND, &Notification.BodyT{
-		Type: Notification.BodyDataProducer_SendNotification,
-		Value: &dataproducer.SendNotificationT{
+	d.channel.Notify(
+		EventDATAPRODUCER_SEND,
+		&rtc.DataProducerSendNotificationT{
 			Ppid:               messagePpid,
 			Data:               message,
 			Subchannels:        subchannels,
 			RequiredSubchannel: requiredSubchannel,
 			IgnoredSubchannel:  ignoredSubchannel,
 		},
-	}, d.dataProducerId)
+		d.dataProducerId,
+	)
 }
 func (d *dataProducerImpl) handleWorkerNotifications() {}
 func (d *dataProducerImpl) handleListenerError()       {}

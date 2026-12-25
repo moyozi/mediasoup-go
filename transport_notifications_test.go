@@ -3,16 +3,15 @@ package mediasoup
 import (
 	"testing"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	fbssctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	sctptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SCTP/Types"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
 // newTestChannel builds a Channel without sockets, just enough to dispatch
 // notifications to the listeners registered by handleWorkerNotifications().
 func newTestChannel() *Channel {
-	return &Channel{EventEmmiter: events.New[*Notification.NotificationT]()}
+	return &Channel{EventEmmiter: events.New[*Notification]()}
 }
 
 // sctpNegotiatedCapabilitiesNotification builds the notification the worker
@@ -20,16 +19,13 @@ func newTestChannel() *Channel {
 func sctpNegotiatedCapabilitiesNotification(
 	outbound uint16,
 	inbound uint16,
-) *Notification.NotificationT {
-	return &Notification.NotificationT{
-		Event: Notification.EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyTransport_SctpNegotiatedCapabilitiesNotification,
-			Value: &transport.SctpNegotiatedCapabilitiesNotificationT{
-				NegotiatedCapabilities: &fbssctpassociation.SctpNegotiatedCapabilitiesT{
-					NegotiatedMaxOutboundStreams: outbound,
-					NegotiatedMaxInboundStreams:  inbound,
-				},
+) *Notification {
+	return &Notification{
+		Event: EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES,
+		Value: &rtc.TransportSctpNegotiatedCapabilitiesNotificationT{
+			NegotiatedCapabilities: &sctptypes.SctpNegotiatedCapabilitiesT{
+				NegotiatedMaxOutboundStreams: outbound,
+				NegotiatedMaxInboundStreams:  inbound,
 			},
 		},
 	}
@@ -254,12 +250,9 @@ func TestSctpNegotiatedCapabilitiesWithoutCapabilities(t *testing.T) {
 
 	channel.Emit(
 		events.EventName("webrtc-transport-id-4"),
-		&Notification.NotificationT{
-			Event: Notification.EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES,
-			Body: &Notification.BodyT{
-				Type:  Notification.BodyTransport_SctpNegotiatedCapabilitiesNotification,
-				Value: &transport.SctpNegotiatedCapabilitiesNotificationT{},
-			},
+		&Notification{
+			Event: EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES,
+			Value: &rtc.TransportSctpNegotiatedCapabilitiesNotificationT{},
 		},
 	)
 
@@ -292,13 +285,10 @@ func TestSctpNegotiatedCapabilitiesDoesNotBreakOtherNotifications(t *testing.T) 
 
 	channel.Emit(
 		events.EventName("webrtc-transport-id-5"),
-		&Notification.NotificationT{
-			Event: Notification.EventTRANSPORT_SCTP_STATE_CHANGE,
-			Body: &Notification.BodyT{
-				Type: Notification.BodyTransport_SctpStateChangeNotification,
-				Value: &transport.SctpStateChangeNotificationT{
-					SctpState: fbssctpassociation.SctpStateCONNECTED,
-				},
+		&Notification{
+			Event: EventTRANSPORT_SCTP_STATE_CHANGE,
+			Value: &rtc.TransportSctpStateChangeNotificationT{
+				SctpState: sctptypes.SctpStateCONNECTED,
 			},
 		},
 	)

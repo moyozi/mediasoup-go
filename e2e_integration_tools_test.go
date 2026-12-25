@@ -179,11 +179,11 @@ func TestIntegrationFFmpegPublishesVP8VP9OpusToPlainTransport(t *testing.T) {
 
 	for _, s := range streams {
 		stats := e2eWaitProducerPackets(t, s.producer, 5, 3*time.Second)
-		if stats[0].MimeType != s.mimeType {
-			t.Errorf("%s producer MimeType = %q, want %q", s.name, stats[0].MimeType, s.mimeType)
+		if stats.Codec.MimeType != s.mimeType {
+			t.Errorf("%s producer MimeType = %q, want %q", s.name, stats.Codec.MimeType, s.mimeType)
 		}
-		if stats[0].ByteCount == 0 {
-			t.Errorf("%s producer ByteCount = 0, want received bytes", s.name)
+		if stats.Inbound.BytesReceived == 0 {
+			t.Errorf("%s producer BytesReceived = 0, want received bytes", s.name)
 		}
 		if tuple := s.transport.Tuple(); tuple.RemotePort == nil || *tuple.RemotePort == 0 {
 			t.Errorf("%s comedia transport did not learn remote tuple: %+v", s.name, tuple)
@@ -279,12 +279,12 @@ func TestIntegrationGStreamerPublishesVP8OpusToPlainTransport(t *testing.T) {
 	}
 
 	videoStats := e2eWaitProducerPackets(t, videoProducer, 5, 3*time.Second)
-	if videoStats[0].MimeType != "video/VP8" || videoStats[0].ByteCount == 0 {
-		t.Errorf("video stats = %+v, want received VP8 media", videoStats[0])
+	if videoStats.Codec.MimeType != "video/VP8" || videoStats.Inbound.BytesReceived == 0 {
+		t.Errorf("video stats = %+v, want received VP8 media", videoStats)
 	}
 	audioStats := e2eWaitProducerPackets(t, audioProducer, 5, 3*time.Second)
-	if audioStats[0].MimeType != "audio/opus" || audioStats[0].ByteCount == 0 {
-		t.Errorf("audio stats = %+v, want received Opus media", audioStats[0])
+	if audioStats.Codec.MimeType != "audio/opus" || audioStats.Inbound.BytesReceived == 0 {
+		t.Errorf("audio stats = %+v, want received Opus media", audioStats)
 	}
 }
 

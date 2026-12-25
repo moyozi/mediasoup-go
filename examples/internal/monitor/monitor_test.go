@@ -15,26 +15,26 @@ func TestCollectorPrometheus(t *testing.T) {
 	hooks := collector.Hooks()
 
 	hooks.OnRPCRequest(mediasoup.RPCRequestMetric{
-		Method:   "TRANSPORT_PRODUCE",
+		Method:   "TransportProduce",
 		Duration: 50 * time.Millisecond,
 	})
 	hooks.OnRPCRequest(mediasoup.RPCRequestMetric{
-		Method:   "TRANSPORT_PRODUCE",
+		Method:   "TransportProduce",
 		Duration: 150 * time.Millisecond,
 		Err:      errors.New("boom"),
 	})
 	hooks.OnRPCRequest(mediasoup.RPCRequestMetric{
-		Method:   "WORKER_DUMP",
+		Method:   "WorkerDump",
 		Duration: 10 * time.Millisecond,
 		Err:      errors.New("timeout"),
 		TimedOut: true,
 	})
 	hooks.OnNotify(mediasoup.RPCNotifyMetric{
-		Event:    "WORKER_CLOSE",
+		Event:    "WorkerClose",
 		Duration: time.Millisecond,
 	})
 	hooks.OnMessage(mediasoup.ChannelMessageMetric{Kind: "response", Size: 42})
-	hooks.OnMessage(mediasoup.ChannelMessageMetric{Kind: "notification", Event: "PRODUCER_SCORE", Size: 58})
+	hooks.OnMessage(mediasoup.ChannelMessageMetric{Kind: "notification", Event: "ProducerScore", Size: 58})
 	hooks.OnWorkerEvent(mediasoup.WorkerMetricEvent{State: "started", PID: 1234})
 	hooks.OnWorkerEvent(mediasoup.WorkerMetricEvent{State: "closed", PID: 1234})
 
@@ -57,8 +57,8 @@ func TestCollectorPrometheus(t *testing.T) {
 	if snapshot.Worker.Started != 1 || snapshot.Worker.Closed != 1 || snapshot.Worker.Active != 0 {
 		t.Errorf("Worker = %+v, want started=1 closed=1 active=0", snapshot.Worker)
 	}
-	if got := snapshot.Methods["TRANSPORT_PRODUCE"]; got.Requests != 2 || got.Errors != 1 {
-		t.Errorf("TRANSPORT_PRODUCE stats = %+v, want requests=2 errors=1", got)
+	if got := snapshot.Methods["TransportProduce"]; got.Requests != 2 || got.Errors != 1 {
+		t.Errorf("TransportProduce stats = %+v, want requests=2 errors=1", got)
 	}
 
 	var out strings.Builder
@@ -68,11 +68,11 @@ func TestCollectorPrometheus(t *testing.T) {
 	text := out.String()
 
 	for _, want := range []string{
-		`mediasoup_sdk_worker_rpc_requests_total{method="TRANSPORT_PRODUCE"} 2`,
-		`mediasoup_sdk_worker_rpc_errors_total{method="TRANSPORT_PRODUCE"} 1`,
-		`mediasoup_sdk_worker_rpc_timeouts_total{method="WORKER_DUMP"} 1`,
-		`mediasoup_sdk_worker_rpc_duration_seconds_count{method="TRANSPORT_PRODUCE"} 2`,
-		`mediasoup_sdk_worker_notifications_total{event="WORKER_CLOSE"} 1`,
+		`mediasoup_sdk_worker_rpc_requests_total{method="TransportProduce"} 2`,
+		`mediasoup_sdk_worker_rpc_errors_total{method="TransportProduce"} 1`,
+		`mediasoup_sdk_worker_rpc_timeouts_total{method="WorkerDump"} 1`,
+		`mediasoup_sdk_worker_rpc_duration_seconds_count{method="TransportProduce"} 2`,
+		`mediasoup_sdk_worker_notifications_total{event="WorkerClose"} 1`,
 		`mediasoup_sdk_worker_messages_total{kind="response"} 1`,
 		`mediasoup_sdk_worker_messages_bytes_total 100`,
 		`mediasoup_sdk_worker_started_total 1`,

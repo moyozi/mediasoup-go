@@ -3,9 +3,7 @@ package mediasoup
 import (
 	"testing"
 
-	fbsactivespeakerobserver "github.com/moyozi/mediasoup/internal/FBS/ActiveSpeakerObserver"
-	fbsaudiolevelobserver "github.com/moyozi/mediasoup/internal/FBS/AudioLevelObserver"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -141,18 +139,15 @@ func TestAudioLevelObserverVolumesNotification(t *testing.T) {
 		}
 	})
 
-	channel.Emit(events.EventName("alo"), &Notification.NotificationT{
+	channel.Emit(events.EventName("alo"), &Notification{
 		HandlerId: "alo",
-		Event:     Notification.EventAUDIOLEVELOBSERVER_VOLUMES,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyAudioLevelObserver_VolumesNotification,
-			Value: &fbsaudiolevelobserver.VolumesNotificationT{
-				Volumes: []*fbsaudiolevelobserver.VolumeT{
-					{ProducerId: "producer-id", Volume: -30},
-					// This one refers to a Producer that does not exist: it must
-					// be dropped.
-					{ProducerId: "gone-producer", Volume: -50},
-				},
+		Event:     EventAUDIOLEVELOBSERVER_VOLUMES,
+		Value: &rtc.AudioLevelObserverVolumesNotificationT{
+			Volumes: []*rtc.AudioLevelObserverVolumeT{
+				{ProducerId: "producer-id", Volume: -30},
+				// This one refers to a Producer that does not exist: it must
+				// be dropped.
+				{ProducerId: "gone-producer", Volume: -50},
 			},
 		},
 	})
@@ -185,15 +180,12 @@ func TestAudioLevelObserverVolumesNotificationWithoutProducer(t *testing.T) {
 	emitted := 0
 	observer.On("volumes", func(AudioLevelObserverEvents) { emitted++ })
 
-	channel.Emit(events.EventName("alo"), &Notification.NotificationT{
+	channel.Emit(events.EventName("alo"), &Notification{
 		HandlerId: "alo",
-		Event:     Notification.EventAUDIOLEVELOBSERVER_VOLUMES,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyAudioLevelObserver_VolumesNotification,
-			Value: &fbsaudiolevelobserver.VolumesNotificationT{
-				Volumes: []*fbsaudiolevelobserver.VolumeT{
-					{ProducerId: "gone-producer", Volume: -50},
-				},
+		Event:     EventAUDIOLEVELOBSERVER_VOLUMES,
+		Value: &rtc.AudioLevelObserverVolumesNotificationT{
+			Volumes: []*rtc.AudioLevelObserverVolumeT{
+				{ProducerId: "gone-producer", Volume: -50},
 			},
 		},
 	})
@@ -218,9 +210,9 @@ func TestAudioLevelObserverSilenceNotification(t *testing.T) {
 	observer.On("silence", func(AudioLevelObserverEvents) { silence++ })
 	observer.Observer().On("silence", func(AudioLevelObserverObserverEvents) { observerSilence++ })
 
-	channel.Emit(events.EventName("alo"), &Notification.NotificationT{
+	channel.Emit(events.EventName("alo"), &Notification{
 		HandlerId: "alo",
-		Event:     Notification.EventAUDIOLEVELOBSERVER_SILENCE,
+		Event:     EventAUDIOLEVELOBSERVER_SILENCE,
 	})
 
 	if silence != 1 {
@@ -419,14 +411,11 @@ func TestActiveSpeakerObserverDominantSpeakerNotification(t *testing.T) {
 		observerDominant++
 	})
 
-	channel.Emit(events.EventName("aso"), &Notification.NotificationT{
+	channel.Emit(events.EventName("aso"), &Notification{
 		HandlerId: "aso",
-		Event:     Notification.EventACTIVESPEAKEROBSERVER_DOMINANT_SPEAKER,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyActiveSpeakerObserver_DominantSpeakerNotification,
-			Value: &fbsactivespeakerobserver.DominantSpeakerNotificationT{
-				ProducerId: "producer-id",
-			},
+		Event:     EventACTIVESPEAKEROBSERVER_DOMINANT_SPEAKER,
+		Value: &rtc.ActiveSpeakerObserverDominantSpeakerNotificationT{
+			ProducerId: "producer-id",
 		},
 	})
 
@@ -454,14 +443,11 @@ func TestActiveSpeakerObserverDominantSpeakerUnknownProducer(t *testing.T) {
 	emitted := 0
 	observer.On("dominantspeaker", func(ActiveSpeakerObserverEvents) { emitted++ })
 
-	channel.Emit(events.EventName("aso"), &Notification.NotificationT{
+	channel.Emit(events.EventName("aso"), &Notification{
 		HandlerId: "aso",
-		Event:     Notification.EventACTIVESPEAKEROBSERVER_DOMINANT_SPEAKER,
-		Body: &Notification.BodyT{
-			Type: Notification.BodyActiveSpeakerObserver_DominantSpeakerNotification,
-			Value: &fbsactivespeakerobserver.DominantSpeakerNotificationT{
-				ProducerId: "gone-producer",
-			},
+		Event:     EventACTIVESPEAKEROBSERVER_DOMINANT_SPEAKER,
+		Value: &rtc.ActiveSpeakerObserverDominantSpeakerNotificationT{
+			ProducerId: "gone-producer",
 		},
 	})
 

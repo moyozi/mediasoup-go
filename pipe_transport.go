@@ -8,12 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	pipetransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	rtpparameters "github.com/moyozi/mediasoup/internal/FBS/RtpParameters"
-	srtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	rtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/RTP/Types"
+	srtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SRTP/Types"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -158,47 +155,59 @@ func (p *pipeTransportImpl) RouterClosed() {
 // Dump PipeTransport
 // Override
 func (w *pipeTransportImpl) Dump() (_ PipeTransportDump, _ error) {
-	resp, err := w.channel.Request(Request.MethodTRANSPORT_DUMP, &Request.BodyT{Type: Request.BodyNONE}, w.transportId)
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyTransportDump, &rtc.ChannelRequestBodyT{
+		Type:  rtc.ChannelRequestBodyTransportDump,
+		Value: &rtc.TransportDumpRequestT{},
+	}, w.transportId)
 	if err != nil {
 		return PipeTransportDump{}, err
 	}
 
-	data := resp.Body.Value.(*pipetransport.DumpResponseT)
+	data, err := bodyAs[rtc.PipeTransportDumpT](resp)
+	if err != nil {
+		return PipeTransportDump{}, err
+	}
 
 	return parsePipeTransportDump(data), nil
 }
 
 // Get PipeTransport stats
 // Override
-func (w *pipeTransportImpl) GetStats() (_ []PipeTransportStat, _ error) {
-	resp, err := w.channel.Request(Request.MethodTRANSPORT_GET_STATS, nil, w.transportId)
+func (w *pipeTransportImpl) GetStats() (_ []any, _ error) {
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyTransportGetStats, nil, w.transportId)
 	if err != nil {
 		return nil, err
 	}
 
-	stats := resp.Body.Value.(*pipetransport.GetStatsResponseT)
+	stats, err := bodyAs[rtc.StatsCollectorGetStatsResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 
-	return []PipeTransportStat{parsePipeTransportGetStatsResponse(stats)}, nil
+	return statsFromFbs(stats), nil
 }
 
 // Provide the PipeTransport remote parameters
 // Override
 func (w *pipeTransportImpl) Connect(params PipeTransportConnectParams) (_ error) {
-	req := &pipetransport.ConnectRequestT{
+	req := &rtc.PipeTransportConnectRequestT{
 		Ip:   params.IP,
 		Port: &params.Port,
 	}
 	if params.SRTPParameters != nil {
-		req.SrtpParameters = &srtpparameters.SrtpParametersT{
-			CryptoSuite: srtpparameters.EnumValuesSrtpCryptoSuite[string(params.SRTPParameters.CryptoSuite)],
+		req.SrtpParameters = &srtptypes.SrtpParametersT{
+			CryptoSuite: srtptypes.EnumValuesSrtpCryptoSuite[string(params.SRTPParameters.CryptoSuite)],
 			KeyBase64:   params.SRTPParameters.KeyBase64,
 		}
 	}
-	resp, err := w.channel.Request(Request.MethodPIPETRANSPORT_CONNECT, &Request.BodyT{Type: Request.BodyPipeTransport_ConnectRequest, Value: req}, w.transportId)
+	resp, err := w.channel.Request(rtc.ChannelRequestBodyPipeTransportConnect, &rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyPipeTransportConnect, Value: req}, w.transportId)
 	if err != nil {
 		return err
 	}
-	resp2 := resp.Body.Value.(*pipetransport.ConnectResponseT)
+	resp2, err := bodyAs[rtc.PipeTransportConnectResponseT](resp)
+	if err != nil {
+		return err
+	}
 	if resp2.Tuple != nil {
 		w.tupleMu.Lock()
 		w.data.tuple = *toTransportTuple(resp2.Tuple)
@@ -210,6 +219,10 @@ func (w *pipeTransportImpl) Connect(params PipeTransportConnectParams) (_ error)
 // Create a pipe Consumer
 // Override
 func (p *pipeTransportImpl) Consume(options *ConsumerOptions) (Consumer, error) {
+	if options == nil {
+		return nil, errors.New("nil options")
+	}
+
 	if options.ProducerID == "" {
 		return nil, errors.New("missing producerId")
 	}
@@ -231,12 +244,12 @@ func (p *pipeTransportImpl) Consume(options *ConsumerOptions) (Consumer, error) 
 
 	consumerId := uuid.NewString()
 
-	req := &transport.ConsumeRequestT{
+	req := &rtc.TransportConsumeRequestT{
 		ConsumerId:    consumerId,
 		ProducerId:    options.ProducerID,
-		Kind:          rtpparameters.EnumValuesMediaKind[strings.ToUpper(string(producer.Kind()))],
+		Kind:          rtptypes.EnumValuesMediaKind[strings.ToUpper(string(producer.Kind()))],
 		RtpParameters: ToFbsRtpParameters(rtpParameters),
-		Type:          rtpparameters.TypePIPE,
+		Type:          rtptypes.RtpParametersTypePIPE,
 		// consumable_rtp_encodings is required in the fbs schema, and the
 		// worker fills the pipe Consumer parameters out of it.
 		ConsumableRtpEncodings: ToFBSRtpEncodingParameters(
@@ -245,15 +258,18 @@ func (p *pipeTransportImpl) Consume(options *ConsumerOptions) (Consumer, error) 
 	}
 
 	resp, err := p.channel.Request(
-		Request.MethodTRANSPORT_CONSUME,
-		&Request.BodyT{Type: Request.BodyTransport_ConsumeRequest, Value: req},
+		rtc.ChannelRequestBodyTransportConsume,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyTransportConsume, Value: req},
 		p.transportId,
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	resp2 := resp.Body.Value.(*transport.ConsumeResponseT)
+	resp2, err := bodyAs[rtc.TransportConsumeResponseT](resp)
+	if err != nil {
+		return nil, err
+	}
 
 	c := NewConsumer(
 		ConsumerInternal{TransportInternal: p.TransportInternal, consumerId: consumerId},
@@ -283,20 +299,26 @@ func (p *pipeTransportImpl) Consume(options *ConsumerOptions) (Consumer, error) 
 func (p *pipeTransportImpl) handleListenerError() {}
 
 func (p *pipeTransportImpl) handleWorkerNotifications() {
-	p.channel.On(events.EventName(p.transportId), func(arg *Notification.NotificationT) {
+	p.channel.On(events.EventName(p.transportId), func(arg *Notification) {
 		switch arg.Event {
-		case Notification.EventTRANSPORT_SCTP_STATE_CHANGE:
+		case EventTRANSPORT_SCTP_STATE_CHANGE:
 
-			value := arg.Body.Value.(*transport.SctpStateChangeNotificationT)
+			value, ok := notifyBodyAs[rtc.TransportSctpStateChangeNotificationT](arg)
+			if !ok {
+				break
+			}
 			s := SctpState(strings.ToLower(value.SctpState.String()))
 			p.stateMu.Lock()
 			p.data.sctpState = s
 			p.stateMu.Unlock()
 			p.Emit("sctpstatechange", PipeTransportEvents{SctpStateChange: events.NewEvent1(s)})
 			p.observer.Emit("sctpstatechange", PipeTransportObserverEvents{SctpStateChange: events.NewEvent1(s)})
-		case Notification.EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
+		case EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
 
-			value := arg.Body.Value.(*transport.SctpNegotiatedCapabilitiesNotificationT)
+			value, ok := notifyBodyAs[rtc.TransportSctpNegotiatedCapabilitiesNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			var sctpNegotiatedCapabilities SctpNegotiatedCapabilities
 			if value.NegotiatedCapabilities != nil {
@@ -311,14 +333,17 @@ func (p *pipeTransportImpl) handleWorkerNotifications() {
 			p.stateMu.Unlock()
 
 			p.HandleSctpNegotiatedCapabilities(sctpNegotiatedCapabilities)
-		case Notification.EventTRANSPORT_TRACE:
+		case EventTRANSPORT_TRACE:
 
-			value := arg.Body.Value.(*transport.TraceNotificationT)
+			value, ok := notifyBodyAs[rtc.TransportTraceNotificationT](arg)
+			if !ok {
+				break
+			}
 
 			trace := &TransportTraceEventData{
 				Type:      TransportTraceEventType(strings.ToLower(value.Type.String())),
 				Timestamp: value.Timestamp,
-				Direction: traceDirection(value.Direction),
+				Direction: traceDirection(byte(value.Direction)),
 				Info:      value.Info,
 			}
 

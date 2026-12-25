@@ -6,10 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	producer "github.com/moyozi/mediasoup/internal/FBS/Producer"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
+	producertypes "github.com/moyozi/mediasoup/internal/FBS/RTC/ProducerTypes"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -80,7 +78,7 @@ func (p *producerImpl) Kind() MediaKind {
 
 // RTP parameters
 func (p *producerImpl) RTPParameters() RtpParameters {
-	return p.data.rtpParameters
+	return CloneRtpParameters(p.data.rtpParameters)
 }
 
 // Producer type
@@ -90,7 +88,7 @@ func (p *producerImpl) Type() ProducerType {
 
 // Consumable RTP parameters
 func (p *producerImpl) ConsumableRTPParameters() RtpParameters {
-	return p.data.consumableRtpParameters
+	return CloneRtpParameters(p.data.consumableRtpParameters)
 }
 
 // Whether the Producer is paused
@@ -103,7 +101,25 @@ func (p *producerImpl) Score() []*ProducerScore {
 	p.stateMu.RLock()
 	defer p.stateMu.RUnlock()
 
-	return p.score
+	// A copy, as the Node.js `get score()` does with utils.clone(): the
+	// producer replaces this slice on every PRODUCER_SCORE notification, and
+	// handing out the live one would let a caller read it while that happens.
+	if p.score == nil {
+		return nil
+	}
+
+	out := make([]*ProducerScore, len(p.score))
+	for i, score := range p.score {
+		if score == nil {
+			continue
+		}
+
+		cloned := *score
+		cloned.RID = cloneString(score.RID)
+		out[i] = &cloned
+	}
+
+	return out
 }
 
 // App custom data
@@ -140,10 +156,10 @@ func (p *producerImpl) Close() {
 	p.channel.RemoveAllListeners(events.EventName(p.producerId))
 	// TRANSPORT_CLOSE_PRODUCER is handled by the Transport, so the request must
 	// be sent to the Transport handler (as the Node.js implementation does).
-	p.channel.Request(Request.MethodTRANSPORT_CLOSE_PRODUCER,
-		&Request.BodyT{
-			Type:  Request.BodyTransport_CloseProducerRequest,
-			Value: &transport.CloseProducerRequestT{ProducerId: p.producerId},
+	p.channel.Request(rtc.ChannelRequestBodyTransportCloseProducer,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyTransportCloseProducer,
+			Value: &rtc.TransportCloseProducerRequestT{ProducerId: p.producerId},
 		}, p.transportId,
 	)
 	p.Emit("@close", ProducerEvents{AtClose: struct{}{}})
@@ -163,44 +179,40 @@ func (p *producerImpl) TransportClosed() {
 
 // Dump Producer
 func (p *producerImpl) Dump() (ProducerDump, error) {
-	resp, err := p.channel.Request(Request.MethodPRODUCER_DUMP,
+	resp, err := p.channel.Request(rtc.ChannelRequestBodyProducerDump,
 		nil, p.producerId,
 	)
 	if err != nil {
 		return ProducerDump{}, err
 	}
 
-	data := resp.Body.Value.(*producer.DumpResponseT)
+	data, err := bodyAs[rtc.ProducerDumpT](resp)
+	if err != nil {
+		return ProducerDump{}, err
+	}
 
 	return parseProducerDump(data), nil
 }
 
 // Get Producer stats
-func (p *producerImpl) GetStats() ([]ProducerStat, error) {
-	resp, err := p.channel.Request(Request.MethodPRODUCER_GET_STATS,
+func (p *producerImpl) GetStats() ([]any, error) {
+	resp, err := p.channel.Request(rtc.ChannelRequestBodyProducerGetStats,
 		nil, p.producerId)
 	if err != nil {
 		return nil, err
 	}
 
-	stats := resp.Body.Value.(*producer.GetStatsResponseT)
-
-	ret := make([]ProducerStat, 0, len(stats.Stats))
-	for _, stat := range stats.Stats {
-		parsed := parseRtpStreamStats(stat)
-
-		switch v := parsed.(type) {
-		case RtpStreamRecvStats:
-			ret = append(ret, ProducerStat{RtpStreamRecvStats: v})
-		}
+	data, err := bodyAs[rtc.StatsCollectorGetStatsResponseT](resp)
+	if err != nil {
+		return nil, err
 	}
 
-	return ret, nil
+	return statsFromFbs(data), nil
 }
 
 // Pause the Producer
 func (p *producerImpl) Pause() error {
-	_, err := p.channel.Request(Request.MethodPRODUCER_PAUSE, nil, p.producerId)
+	_, err := p.channel.Request(rtc.ChannelRequestBodyProducerPause, nil, p.producerId)
 	if err != nil {
 		return err
 	}
@@ -212,7 +224,7 @@ func (p *producerImpl) Pause() error {
 
 // Resume the Producer
 func (p *producerImpl) Resume() error {
-	_, err := p.channel.Request(Request.MethodPRODUCER_RESUME, nil, p.producerId)
+	_, err := p.channel.Request(rtc.ChannelRequestBodyProducerResume, nil, p.producerId)
 	if err != nil {
 		return err
 	}
@@ -224,10 +236,10 @@ func (p *producerImpl) Resume() error {
 
 // Enable 'trace' event
 func (p *producerImpl) EnableTraceEvent(types []ProducerTraceEventType) error {
-	events := []producer.TraceEventType{}
+	events := []producertypes.TraceEventType{}
 
 	for _, v := range types {
-		eventType, ok := producer.EnumValuesTraceEventType[strings.ToUpper(string(v))]
+		eventType, ok := producertypes.EnumValuesTraceEventType[strings.ToUpper(string(v))]
 		if !ok {
 			// Unknown event types are not fatal, as in the Node.js
 			// implementation which just warns about them.
@@ -238,10 +250,10 @@ func (p *producerImpl) EnableTraceEvent(types []ProducerTraceEventType) error {
 
 		events = append(events, eventType)
 	}
-	if _, err := p.channel.Request(Request.MethodPRODUCER_ENABLE_TRACE_EVENT,
-		&Request.BodyT{
-			Type:  Request.BodyProducer_EnableTraceEventRequest,
-			Value: &producer.EnableTraceEventRequestT{Events: events},
+	if _, err := p.channel.Request(rtc.ChannelRequestBodyProducerEnableTraceEvent,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyProducerEnableTraceEvent,
+			Value: &rtc.ProducerEnableTraceEventRequestT{Events: events},
 		}, p.producerId,
 	); err != nil {
 		return err
@@ -251,15 +263,21 @@ func (p *producerImpl) EnableTraceEvent(types []ProducerTraceEventType) error {
 
 // Send RTP packet (just valid for Producers created on a DirectTransport)
 func (p *producerImpl) Send(rtpPacket []byte) {
-	p.channel.Notify(Notification.EventPRODUCER_SEND,
-		&Notification.BodyT{Type: Notification.BodyProducer_SendNotification, Value: &producer.SendNotificationT{Data: rtpPacket}}, p.producerId)
+	p.channel.Notify(
+		EventPRODUCER_SEND,
+		&rtc.ProducerSendNotificationT{Data: rtpPacket},
+		p.producerId,
+	)
 }
 
 func (p *producerImpl) handleWorkerNotifications() {
-	p.channel.On(events.EventName(p.producerId), func(arg *Notification.NotificationT) {
+	p.channel.On(events.EventName(p.producerId), func(arg *Notification) {
 		switch arg.Event {
-		case Notification.EventPRODUCER_SCORE:
-			value := arg.Body.Value.(*producer.ScoreNotificationT)
+		case EventPRODUCER_SCORE:
+			value, ok := notifyBodyAs[rtc.ProducerScoreNotificationT](arg)
+			if !ok {
+				break
+			}
 			var scores []*ProducerScore
 			for _, v := range value.Scores {
 				s := &ProducerScore{
@@ -282,8 +300,11 @@ func (p *producerImpl) handleWorkerNotifications() {
 			p.Emit("score", ProducerEvents{Score: events.NewEvent1(scores)})
 			p.observer.Emit("score", ProducerObserverEvents{Score: events.NewEvent1(scores)})
 			break
-		case Notification.EventPRODUCER_VIDEO_ORIENTATION_CHANGE:
-			value := arg.Body.Value.(*producer.VideoOrientationChangeNotificationT)
+		case EventPRODUCER_VIDEO_ORIENTATION_CHANGE:
+			value, ok := notifyBodyAs[rtc.ProducerVideoOrientationChangeNotificationT](arg)
+			if !ok {
+				break
+			}
 			n := ProducerVideoOrientation{
 				Camera:   value.Camera,
 				Flip:     value.Flip,
@@ -292,14 +313,17 @@ func (p *producerImpl) handleWorkerNotifications() {
 			p.Emit("videoorientationchange", ProducerEvents{VideoOrientationChange: events.NewEvent1(n)})
 
 			p.observer.Emit("videoorientationchange", ProducerObserverEvents{VideoOrientationChange: events.NewEvent1(n)})
-		case Notification.EventPRODUCER_TRACE:
-			value := arg.Body.Value.(*producer.TraceNotificationT)
+		case EventPRODUCER_TRACE:
+			value, ok := notifyBodyAs[rtc.ProducerTraceNotificationT](arg)
+			if !ok {
+				break
+			}
 			e := ProducerTraceEventData{
 				Type: ProducerTraceEventType(
-					strings.ToLower(producer.EnumNamesTraceEventType[value.Type]),
+					strings.ToLower(producertypes.EnumNamesTraceEventType[value.Type]),
 				),
 				Timestamp: int(value.Timestamp),
-				Direction: traceDirection(value.Direction),
+				Direction: traceDirection(byte(value.Direction)),
 				Info:      value.Info,
 			}
 			p.Emit("trace", ProducerEvents{Trace: events.NewEvent1(e)})

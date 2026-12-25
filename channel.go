@@ -17,11 +17,7 @@ import (
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	"github.com/moyozi/mediasoup/internal/FBS/Log"
-	fbsMessage "github.com/moyozi/mediasoup/internal/FBS/Message"
-	"github.com/moyozi/mediasoup/internal/FBS/Notification"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	"github.com/moyozi/mediasoup/internal/FBS/Response"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 	"github.com/moyozi/mediasoup/internal/events"
 )
 
@@ -44,12 +40,19 @@ const (
 	MESSAGE_MAX_LEN = 4194308
 	PAYLOAD_MAX_LEN = 4194304
 
-	// requestTimeout bounds how long Request() waits for a response. The
-	// worker answers synchronously on its libuv loop, so a request that never
-	// gets a reply means the worker died or never handled it; without this the
-	// caller would block forever.
-	requestTimeout = 10 * time.Second
+	// defaultRequestTimeout is the initial value of RequestTimeout.
+	defaultRequestTimeout = 10 * time.Second
 )
+
+// RequestTimeout bounds how long Request() waits for a response. The worker
+// answers synchronously on its libuv loop, so a request that never gets a reply
+// means the worker died or never handled it; without a bound the caller would
+// block forever.
+//
+// It is a variable so an application can raise it for a worker that is busy
+// enough for a Dump/GetStats round trip to exceed the default. Set it before
+// issuing requests; it is read once per request.
+var RequestTimeout = defaultRequestTimeout
 
 type Channel struct {
 	producerSocket *os.File
@@ -64,7 +67,7 @@ type Channel struct {
 	sentsMutex     sync.RWMutex
 	sents          map[uint32]*sent
 	metrics        MetricsHooks
-	events.EventEmmiter[*Notification.NotificationT]
+	events.EventEmmiter[*Notification]
 }
 
 func NewChannel(producerWriter, consumerReader *os.File, hooks ...MetricsHooks) (*Channel, chan struct{}) {
@@ -80,7 +83,7 @@ func NewChannel(producerWriter, consumerReader *os.File, hooks ...MetricsHooks) 
 		spawnDone:      spawnDone,
 		sents:          make(map[uint32]*sent),
 		metrics:        metrics,
-		EventEmmiter:   events.New[*Notification.NotificationT](),
+		EventEmmiter:   events.New[*Notification](),
 	}
 	go c.readLoop()
 	return c, spawnDone
@@ -130,10 +133,12 @@ func (c *Channel) Close() {
 		// ever arrive. Mirrors the Node Channel.close() which closes each sent.
 		c.sentsMutex.Lock()
 		for id, s := range c.sents {
-			s.setResponse(&Response.ResponseT{
-				Accepted: false,
-				Error:    "ChannelClosedError",
-				Reason:   "channel closed, response never arrived",
+			s.setResponse(&rtc.ChannelRequestResponseT{
+				Id: id,
+				Error: &rtc.ChannelRequestErrorT{
+					Type:   rtc.ChannelRequestErrorTypeGENERIC_ERROR,
+					Reason: "channel closed, response never arrived",
+				},
 			})
 			delete(c.sents, id)
 		}
@@ -142,26 +147,39 @@ func (c *Channel) Close() {
 }
 
 func (c *Channel) Notify(
-	event Notification.Event,
-	body *Notification.BodyT,
+	event NotificationEvent,
+	body any,
 	handleId string,
 ) (retErr error) {
 	startedAt := time.Now()
 	defer func() {
 		c.recordNotify(RPCNotifyMetric{
-			Event:    event.String(),
+			Event:    notificationEventName(event),
 			Duration: time.Since(startedAt),
 			Err:      retErr,
 		})
 	}()
 
-	m := &fbsMessage.MessageT{
-		Data: &fbsMessage.BodyT{
-			Type: fbsMessage.BodyNotification,
-			Value: &Notification.NotificationT{
+	// Mirrors the Node.js Channel.notify(), which throws WorkerClosedError
+	// instead of writing to a destroyed socket. Without this check the caller
+	// only gets an opaque "use of closed file" (or, when the write silently
+	// succeeds into a dead pipe, no error at all).
+	if c.closed.Load() {
+		return fmt.Errorf(
+			"channel closed, cannot send notification [event:%s]",
+			notificationEventName(event),
+		)
+	}
+
+	m := &rtc.ChannelSocketMessageT{
+		Data: &rtc.ChannelSocketMessageBodyT{
+			Type: rtc.ChannelSocketMessageBodyChannelNotification,
+			Value: &rtc.ChannelNotificationT{
 				HandlerId: handleId,
-				Event:     event,
-				Body:      body,
+				Body: &rtc.ChannelNotificationBodyT{
+					Type:  event,
+					Value: notificationBodyOrZero(event, body),
+				},
 			},
 		},
 	}
@@ -169,10 +187,95 @@ func (c *Channel) Notify(
 	return c.writeMessage(m)
 }
 
+// notificationBodyOrZero returns body, or a zero value of the body type the
+// event declares when body is nil.
+//
+// The generated ChannelNotificationBodyT.Pack() type-asserts t.Value to the
+// concrete struct of the union member, so a nil body panics while packing.
+// Upstream passes a FlatBuffers offset instead (0 for "no body"), which cannot
+// panic; payload-less notifications such as WORKER_CLOSE are sent that way.
+// Returning the zero struct keeps the wire shape of such a notification.
+func notificationBodyOrZero(event NotificationEvent, body any) any {
+	if body != nil {
+		return body
+	}
+
+	switch event {
+	case EventWORKER_CLOSE:
+		return &rtc.WorkerCloseNotificationT{}
+	case EventWORKER_RUNNING:
+		return &rtc.WorkerRunningNotificationT{}
+	case EventAUDIOLEVELOBSERVER_SILENCE:
+		return &rtc.AudioLevelObserverSilenceNotificationT{}
+	case EventDATACONSUMER_SCTP_SENDBUFFER_FULL:
+		return &rtc.DataConsumerSctpSendBufferFullNotificationT{}
+	case EventCONSUMER_PRODUCER_PAUSE:
+		return &rtc.ConsumerProducerPauseNotificationT{}
+	case EventCONSUMER_PRODUCER_RESUME:
+		return &rtc.ConsumerProducerResumeNotificationT{}
+	case EventCONSUMER_PRODUCER_CLOSE:
+		return &rtc.ConsumerProducerCloseNotificationT{}
+	case EventDATACONSUMER_DATAPRODUCER_PAUSE:
+		return &rtc.DataConsumerDataProducerPauseNotificationT{}
+	case EventDATACONSUMER_DATAPRODUCER_RESUME:
+		return &rtc.DataConsumerDataProducerResumeNotificationT{}
+	case EventDATACONSUMER_DATAPRODUCER_CLOSE:
+		return &rtc.DataConsumerDataProducerCloseNotificationT{}
+	case EventPLAINTRANSPORT_TUPLE:
+		return &rtc.PlainTransportTupleNotificationT{}
+	case EventPLAINTRANSPORT_RTCP_TUPLE:
+		return &rtc.PlainTransportRtcpTupleNotificationT{}
+	case EventDIRECTTRANSPORT_RTCP:
+		return &rtc.DirectTransportRtcpNotificationT{}
+	case EventTRANSPORT_SCTP_STATE_CHANGE:
+		return &rtc.TransportSctpStateChangeNotificationT{}
+	case EventTRANSPORT_SCTP_NEGOTIATED_CAPABILITIES:
+		return &rtc.TransportSctpNegotiatedCapabilitiesNotificationT{}
+	case EventTRANSPORT_TRACE:
+		return &rtc.TransportTraceNotificationT{}
+	case EventWEBRTCTRANSPORT_ICE_SELECTED_TUPLE_CHANGE:
+		return &rtc.WebRtcTransportIceSelectedTupleChangeNotificationT{}
+	case EventWEBRTCTRANSPORT_ICE_STATE_CHANGE:
+		return &rtc.WebRtcTransportIceStateChangeNotificationT{}
+	case EventWEBRTCTRANSPORT_DTLS_STATE_CHANGE:
+		return &rtc.WebRtcTransportDtlsStateChangeNotificationT{}
+	case EventPRODUCER_SCORE:
+		return &rtc.ProducerScoreNotificationT{}
+	case EventPRODUCER_TRACE:
+		return &rtc.ProducerTraceNotificationT{}
+	case EventPRODUCER_VIDEO_ORIENTATION_CHANGE:
+		return &rtc.ProducerVideoOrientationChangeNotificationT{}
+	case EventCONSUMER_LAYERS_CHANGE:
+		return &rtc.ConsumerLayersChangeNotificationT{}
+	case EventCONSUMER_RTP:
+		return &rtc.ConsumerRtpNotificationT{}
+	case EventCONSUMER_SCORE:
+		return &rtc.ConsumerScoreNotificationT{}
+	case EventCONSUMER_TRACE:
+		return &rtc.ConsumerTraceNotificationT{}
+	case EventDATACONSUMER_BUFFERED_AMOUNT_LOW:
+		return &rtc.DataConsumerBufferedAmountLowNotificationT{}
+	case EventDATACONSUMER_MESSAGE:
+		return &rtc.DataConsumerMessageNotificationT{}
+	case EventAUDIOLEVELOBSERVER_VOLUMES:
+		return &rtc.AudioLevelObserverVolumesNotificationT{}
+	case EventACTIVESPEAKEROBSERVER_DOMINANT_SPEAKER:
+		return &rtc.ActiveSpeakerObserverDominantSpeakerNotificationT{}
+	case EventTRANSPORT_SEND_RTCP:
+		return &rtc.TransportSendRtcpNotificationT{}
+	case EventPRODUCER_SEND:
+		return &rtc.ProducerSendNotificationT{}
+	case EventDATAPRODUCER_SEND:
+		return &rtc.DataProducerSendNotificationT{}
+	}
+
+	return body
+}
+
 // writeMessage serializes one FlatBuffers frame and writes it atomically.
 // A write lock is required because a frame may exceed PIPE_BUF, in which case
 // concurrent writes to the worker pipe could interleave and corrupt the stream.
-func (c *Channel) writeMessage(m *fbsMessage.MessageT) error {
+func (c *Channel) writeMessage(m *rtc.ChannelSocketMessageT) error {
 	b := flatbuffers.NewBuilder(0)
 	b.FinishSizePrefixed(m.Pack(b))
 
@@ -184,10 +287,10 @@ func (c *Channel) writeMessage(m *fbsMessage.MessageT) error {
 }
 
 func (c *Channel) Request(
-	method Request.Method,
-	body *Request.BodyT,
+	method rtc.ChannelRequestBody,
+	body *rtc.ChannelRequestBodyT,
 	handleId string,
-) (_ *Response.ResponseT, retErr error) {
+) (_ *rtc.ChannelRequestResponseT, retErr error) {
 	startedAt := time.Now()
 	timedOut := false
 	defer func() {
@@ -199,18 +302,34 @@ func (c *Channel) Request(
 		})
 	}()
 
+	// Reject before touching the socket, as the Node.js Channel.request() does.
+	// Without it a request issued after Close() would write into a closed pipe
+	// and report a misleading write error instead of "channel closed".
+	if c.closed.Load() {
+		return nil, fmt.Errorf(
+			"channel closed, cannot send request [method:%s, handlerId:%s]",
+			requestMethodName(method), handleId,
+		)
+	}
+
 	id := c.nextId.Add(1)
 	if id == 0 {
 		// Skip the reserved 0 id after uint32 wraparound.
 		id = c.nextId.Add(1)
 	}
-	m := &fbsMessage.MessageT{
-		Data: &fbsMessage.BodyT{
-			Type: fbsMessage.BodyRequest,
-			Value: &Request.RequestT{
+	// The 3.40 schema carries the method as the ChannelRequestBody union tag
+	// (body_type), so the tag written on the wire must be the method. A caller
+	// that passes no body, or a body whose Type was left at NONE, would
+	// otherwise send tag 0 and the worker would answer "unknown method '0'".
+	// Node.js passes the method straight to createChannelRequest(), which makes
+	// the tag and the method the same value by construction.
+	body = requestBodyFor(method, body)
+	m := &rtc.ChannelSocketMessageT{
+		Data: &rtc.ChannelSocketMessageBodyT{
+			Type: rtc.ChannelSocketMessageBodyChannelRequest,
+			Value: &rtc.ChannelRequestT{
 				Id:        id,
 				HandlerId: handleId,
-				Method:    method,
 				Body:      body,
 			},
 		},
@@ -224,6 +343,13 @@ func (c *Channel) Request(
 
 	notify := make(chan struct{})
 	s := &sent{id: id, method: method, notify: notify}
+
+	// The sent must be registered BEFORE the request is written to the socket.
+	// readLoop() runs in its own goroutine, so the worker may answer before the
+	// write call even returns: registering afterwards would make that response
+	// find no pending sent, drop it, and leave this call blocked until it times
+	// out with a bogus "request timeout". Node.js registers the sent before
+	// yielding to the event loop, so it cannot lose the response either.
 	c.addsent(s)
 	defer c.removesent(id)
 
@@ -231,7 +357,7 @@ func (c *Channel) Request(
 		return nil, err
 	}
 
-	timer := time.NewTimer(requestTimeout)
+	timer := time.NewTimer(RequestTimeout)
 	defer timer.Stop()
 
 	select {
@@ -240,10 +366,14 @@ func (c *Channel) Request(
 		if resp == nil {
 			return nil, fmt.Errorf("request got no response [method:%d, handlerId:%s]", method, handleId)
 		}
-		if resp.Accepted {
+		// A response with no error is an accepted one (the pre-3.40 schema
+		// carried an explicit accepted flag; the 3.40 one only carries the
+		// error, as the Node.js processResponse() reads it).
+		if resp.Error == nil {
 			return resp, nil
 		}
-		return nil, errors.New(resp.Reason)
+
+		return nil, errors.New(resp.Error.Reason)
 
 	case <-timer.C:
 		timedOut = true
@@ -251,10 +381,109 @@ func (c *Channel) Request(
 	}
 }
 
-func requestMethodName(method Request.Method) string {
-	if name, ok := Request.EnumNamesMethod[method]; ok {
+// requestBodyFor returns the ChannelRequestBody the worker must decode for
+// method.
+//
+// The 3.40 schema expresses the method as the body union tag, and the generated
+// ChannelRequestT.Pack() writes that tag from Body.Type. A nil body, or a body
+// left at NONE, therefore goes out as tag 0 and the worker rejects the frame
+// with "unknown method '0'". This helper fills in the tag (and, for the
+// payload-less requests, the empty request table the schema still declares).
+func requestBodyFor(method rtc.ChannelRequestBody, body *rtc.ChannelRequestBodyT) *rtc.ChannelRequestBodyT {
+	if body != nil && body.Type == method && body.Value != nil {
+		return body
+	}
+
+	if body == nil {
+		body = &rtc.ChannelRequestBodyT{}
+	}
+
+	body.Type = method
+
+	if body.Value == nil {
+		body.Value = emptyRequestBody(method)
+	}
+
+	return body
+}
+
+// emptyRequestBody returns the payload table of a request that carries no
+// field, or nil when the method has one (the caller is then at fault for not
+// passing it).
+func emptyRequestBody(method rtc.ChannelRequestBody) any {
+	switch method {
+	// The requests below are declared in the schema as tables with no field, so
+	// the payload the wire still needs is the zero table of that type.
+	case rtc.ChannelRequestBodyWorkerDump:
+		return &rtc.WorkerDumpRequestT{}
+	case rtc.ChannelRequestBodyWorkerGetResourceUsage:
+		return &rtc.WorkerGetResourceUsageRequestT{}
+	case rtc.ChannelRequestBodyRouterDump:
+		return &rtc.RouterDumpRequestT{}
+	case rtc.ChannelRequestBodyWebRtcServerDump:
+		return &rtc.WebRtcServerDumpRequestT{}
+	case rtc.ChannelRequestBodyTransportDump:
+		return &rtc.TransportDumpRequestT{}
+	case rtc.ChannelRequestBodyTransportGetStats:
+		return &rtc.TransportGetStatsRequestT{}
+	case rtc.ChannelRequestBodyWebRtcTransportRestartIce:
+		return &rtc.WebRtcTransportRestartIceRequestT{}
+	case rtc.ChannelRequestBodyRtpObserverPause:
+		return &rtc.RtpObserverPauseRequestT{}
+	case rtc.ChannelRequestBodyRtpObserverResume:
+		return &rtc.RtpObserverResumeRequestT{}
+	case rtc.ChannelRequestBodyProducerDump:
+		return &rtc.ProducerDumpRequestT{}
+	case rtc.ChannelRequestBodyProducerGetStats:
+		return &rtc.ProducerGetStatsRequestT{}
+	case rtc.ChannelRequestBodyProducerPause:
+		return &rtc.ProducerPauseRequestT{}
+	case rtc.ChannelRequestBodyProducerResume:
+		return &rtc.ProducerResumeRequestT{}
+	case rtc.ChannelRequestBodyConsumerDump:
+		return &rtc.ConsumerDumpRequestT{}
+	case rtc.ChannelRequestBodyConsumerGetStats:
+		return &rtc.ConsumerGetStatsRequestT{}
+	case rtc.ChannelRequestBodyConsumerPause:
+		return &rtc.ConsumerPauseRequestT{}
+	case rtc.ChannelRequestBodyConsumerResume:
+		return &rtc.ConsumerResumeRequestT{}
+	case rtc.ChannelRequestBodyConsumerRequestKeyFrame:
+		return &rtc.ConsumerRequestKeyFrameRequestT{}
+	case rtc.ChannelRequestBodyDataProducerDump:
+		return &rtc.DataProducerDumpRequestT{}
+	case rtc.ChannelRequestBodyDataProducerGetStats:
+		return &rtc.DataProducerGetStatsRequestT{}
+	case rtc.ChannelRequestBodyDataProducerPause:
+		return &rtc.DataProducerPauseRequestT{}
+	case rtc.ChannelRequestBodyDataProducerResume:
+		return &rtc.DataProducerResumeRequestT{}
+	case rtc.ChannelRequestBodyDataConsumerDump:
+		return &rtc.DataConsumerDumpRequestT{}
+	case rtc.ChannelRequestBodyDataConsumerGetStats:
+		return &rtc.DataConsumerGetStatsRequestT{}
+	case rtc.ChannelRequestBodyDataConsumerPause:
+		return &rtc.DataConsumerPauseRequestT{}
+	case rtc.ChannelRequestBodyDataConsumerResume:
+		return &rtc.DataConsumerResumeRequestT{}
+	case rtc.ChannelRequestBodyDataConsumerGetBufferedAmount:
+		return &rtc.DataConsumerGetBufferedAmountRequestT{}
+	}
+
+	return nil
+}
+
+// requestMethodName returns the ChannelRequestBody enum name, for logs and
+// metrics. It is the counterpart of the Node.js
+// `FbsChannelRequestBody[method]` interpolation.
+//
+// The name is the FlatBuffers enum member itself (PascalCase since the 3.40
+// schema, e.g. "WorkerDump"); RPCRequestMetric.Method exposes it as is.
+func requestMethodName(method rtc.ChannelRequestBody) string {
+	if name, ok := rtc.EnumNamesChannelRequestBody[method]; ok {
 		return name
 	}
+
 	return fmt.Sprintf("METHOD_%d", method)
 }
 
@@ -285,62 +514,116 @@ func (c *Channel) readLoop() error {
 		if err != nil {
 			return err
 		}
-		msg := fbsMessage.GetSizePrefixedRootAsMessage(data, 0)
+		msg := rtc.GetSizePrefixedRootAsChannelSocketMessage(data, 0)
 		msgT := msg.UnPack()
-		switch msgT.Data.Type {
-		case fbsMessage.BodyLog:
-			logT := msgT.Data.Value.(*Log.LogT)
-			event := ""
-			if len(logT.Data) > 0 {
-				event = string(logT.Data[0])
-			}
-			c.recordMessage(ChannelMessageMetric{Kind: "log", Event: event, Size: len(data)})
-			c.processLog(c.pid, logT)
-		case fbsMessage.BodyNotification:
-			notification := msgT.Data.Value.(*Notification.NotificationT)
-			c.recordMessage(ChannelMessageMetric{
-				Kind:  "notification",
-				Event: notification.Event.String(),
-				Size:  len(data),
-			})
-			c.processNotification(notification)
-		case fbsMessage.BodyResponse:
-			c.recordMessage(ChannelMessageMetric{Kind: "response", Size: len(data)})
-			c.processRespone(msgT.Data.Value.(*Response.ResponseT))
-		default:
+		if msgT == nil || msgT.Data == nil {
 			c.recordMessage(ChannelMessageMetric{Kind: "unknown", Size: len(data)})
-			slog.Debug("unknow message")
+			slog.Debug("empty message")
+			continue
 		}
+		c.dispatchMessage(msgT, len(data))
 	}
 }
 
-func (c *Channel) processRespone(response *Response.ResponseT) {
+// dispatchMessage handles one decoded message from the worker.
+//
+// It recovers from any panic raised while handling it: the Node.js Channel
+// wraps the same dispatch in a try/catch ("received invalid message from the
+// worker process"), and without an equivalent here a malformed frame (or a
+// listener callback that panics) would kill readLoop, whose deferred Close()
+// then tears the whole channel down — losing every in-flight request and
+// silently detaching a live worker.
+func (c *Channel) dispatchMessage(msgT *rtc.ChannelSocketMessageT, frameSize int) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error(
+				"received invalid message from the worker process",
+				slog.Any("panic", r),
+				slog.Int("size", frameSize),
+			)
+		}
+	}()
+
+	switch msgT.Data.Type {
+	case rtc.ChannelSocketMessageBodyChannelSocketLog:
+		logT, _ := msgT.Data.Value.(*rtc.ChannelSocketLogT)
+		event := ""
+		if logT != nil && len(logT.Data) > 0 {
+			event = string(logT.Data[0])
+		}
+		c.recordMessage(ChannelMessageMetric{Kind: "log", Event: event, Size: frameSize})
+		c.processLog(c.pid, logT)
+	case rtc.ChannelSocketMessageBodyChannelNotification:
+		fbsNotification, ok := msgT.Data.Value.(*rtc.ChannelNotificationT)
+		if !ok || fbsNotification == nil {
+			c.recordMessage(ChannelMessageMetric{Kind: "unknown", Size: frameSize})
+			slog.Error("unexpected notification body")
+
+			return
+		}
+		notification := notificationFromFbs(fbsNotification)
+		c.recordMessage(ChannelMessageMetric{
+			Kind:  "notification",
+			Event: notificationEventName(notification.Event),
+			Size:  frameSize,
+		})
+		c.processNotification(notification)
+	case rtc.ChannelSocketMessageBodyChannelRequestResponse:
+		c.recordMessage(ChannelMessageMetric{Kind: "response", Size: frameSize})
+		response, _ := msgT.Data.Value.(*rtc.ChannelRequestResponseT)
+		c.processRespone(response)
+	default:
+		c.recordMessage(ChannelMessageMetric{Kind: "unknown", Size: frameSize})
+		slog.Debug("unknow message")
+	}
+}
+
+func (c *Channel) processRespone(response *rtc.ChannelRequestResponseT) {
+	if response == nil {
+		return
+	}
+
 	s := c.getsent(response.Id)
 	if s != nil {
 		s.setResponse(response)
 	}
 }
 
-func (c *Channel) processNotification(notification *Notification.NotificationT) {
+func (c *Channel) processNotification(notification *Notification) {
+	if notification == nil {
+		return
+	}
+
 	switch notification.Event {
-	case Notification.EventWORKER_RUNNING:
+	case EventWORKER_RUNNING:
 		c.spawnOnce.Do(func() { close(c.spawnDone) })
 	default:
 		c.Emit(events.EventName(notification.HandlerId), notification)
-
 	}
 }
 
-func (c *Channel) processLog(pid int, msgT *Log.LogT) {
+func (c *Channel) processLog(pid int, msgT *rtc.ChannelSocketLogT) {
+	// An empty log payload has no level byte. Indexing it blindly would panic
+	// readLoop, and because readLoop's defer calls Close(), that single
+	// malformed frame would tear the whole worker channel down.
+	if msgT == nil || len(msgT.Data) == 0 {
+		return
+	}
+
+	// The level byte is stripped, as the Node.js Channel does with
+	// logData.slice(1): otherwise every message would be printed with its
+	// level prefix still attached.
+	message := msgT.Data[1:]
+
 	switch msgT.Data[0] {
 	case 'D':
-		slog.Debug(msgT.Data, slog.Int("pid", pid))
+		slog.Debug(message, slog.Int("pid", pid))
 	case 'W':
-		slog.Warn(msgT.Data, slog.Int("pid", pid))
+		slog.Warn(message, slog.Int("pid", pid))
 	case 'E':
-		slog.Error(msgT.Data, slog.Int("pid", pid))
+		slog.Error(message, slog.Int("pid", pid))
 	case 'X':
-		slog.Info(msgT.Data, slog.Int("pid", pid))
+		slog.Info(message, slog.Int("pid", pid))
 
 	}
 }
@@ -349,15 +632,15 @@ func (c *Channel) processLog(pid int, msgT *Log.LogT) {
 type sent struct {
 	notify   chan struct{}
 	id       uint32
-	method   Request.Method
+	method   rtc.ChannelRequestBody
 	once     sync.Once
-	response *Response.ResponseT
+	response *rtc.ChannelRequestResponseT
 }
 
 // setResponse 记录应答并唤醒等待方。第一个到达的应答生效，后续调用忽略。
 // 写入 response 发生在 close(notify) 之前，因此 Request 在收到 <-notify
 // 之后读取 getResponse() 是安全的（不需要额外互斥锁）。
-func (s *sent) setResponse(r *Response.ResponseT) {
+func (s *sent) setResponse(r *rtc.ChannelRequestResponseT) {
 	s.once.Do(func() {
 		s.response = r
 		close(s.notify)
@@ -365,7 +648,7 @@ func (s *sent) setResponse(r *Response.ResponseT) {
 }
 
 // getResponse 读取应答，只能在 <-notify 返回之后调用。
-func (s *sent) getResponse() *Response.ResponseT {
+func (s *sent) getResponse() *rtc.ChannelRequestResponseT {
 	return s.response
 }
 

@@ -8,22 +8,14 @@ import (
 	"sync"
 	"sync/atomic"
 
-	fbsactivespeakerobserver "github.com/moyozi/mediasoup/internal/FBS/ActiveSpeakerObserver"
-	fbsaudiolevelobserver "github.com/moyozi/mediasoup/internal/FBS/AudioLevelObserver"
-	fbsdirecttransport "github.com/moyozi/mediasoup/internal/FBS/DirectTransport"
-	fbspipetransport "github.com/moyozi/mediasoup/internal/FBS/PipeTransport"
-	fbsplaintransport "github.com/moyozi/mediasoup/internal/FBS/PlainTransport"
-	"github.com/moyozi/mediasoup/internal/FBS/Request"
-	sctpassociation "github.com/moyozi/mediasoup/internal/FBS/SctpAssociation"
+	rtc "github.com/moyozi/mediasoup/internal/FBS/RTC"
 
-	router "github.com/moyozi/mediasoup/internal/FBS/Router"
-	fbssrtpparameters "github.com/moyozi/mediasoup/internal/FBS/SrtpParameters"
-	transport "github.com/moyozi/mediasoup/internal/FBS/Transport"
-	webrtctransport "github.com/moyozi/mediasoup/internal/FBS/WebRtcTransport"
-	worker "github.com/moyozi/mediasoup/internal/FBS/Worker"
 	"github.com/moyozi/mediasoup/internal/events"
 
 	"github.com/google/uuid"
+	sctptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SCTP/Types"
+	srtptypes "github.com/moyozi/mediasoup/internal/FBS/RTC/SRTP/Types"
+	transporttypes "github.com/moyozi/mediasoup/internal/FBS/RTC/TransportTypes"
 )
 
 var _ Router = &routerImpl{}
@@ -88,8 +80,22 @@ func (r *routerImpl) Closed() bool {
 	return r.closed.Load()
 }
 
+// RtpCapabilities returns the Router RTP capabilities.
+//
+// It returns a copy, as the Node.js `get rtpCapabilities()` does with
+// utils.clone(): the internals are an atomic.Pointer shared by every Transport
+// of this Router, so handing the live pointer out would let a caller (for
+// example one that normalizes the codecs in place) change what all the
+// Transports negotiate.
 func (r *routerImpl) RtpCapabilities() *RtpCapabilities {
-	return r.rtpCapabilities.Load()
+	caps := r.rtpCapabilities.Load()
+	if caps == nil {
+		return nil
+	}
+
+	cloned := CloneRtpCapabilities(*caps)
+
+	return &cloned
 }
 
 // UpdateMediaCodecs 用新的 codec 集合替换本 Router 的 RTP 能力。
@@ -124,10 +130,16 @@ func (r *routerImpl) UpdateMediaCodecs(mediaCodecs []*RtpCodecCapability) error 
 }
 
 func (r *routerImpl) AppData() RouterAppData {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
 	return r.appData
 }
 
 func (r *routerImpl) SetAppData(appData RouterAppData) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.appData = appData
 }
 
@@ -140,9 +152,9 @@ func (r *routerImpl) Close() {
 		return
 	}
 
-	r.channel.Request(Request.MethodWORKER_CLOSE_ROUTER, &Request.BodyT{
-		Type:  Request.BodyWorker_CloseRouterRequest,
-		Value: &worker.CloseRouterRequestT{RouterId: r.routerId},
+	r.channel.Request(rtc.ChannelRequestBodyWorkerCloseRouter, &rtc.ChannelRequestBodyT{
+		Type:  rtc.ChannelRequestBodyWorkerCloseRouter,
+		Value: &rtc.WorkerCloseRouterRequestT{RouterId: r.routerId},
 	}, r.routerId)
 
 	r.closeChildren()
@@ -184,8 +196,21 @@ func (r *routerImpl) closeChildren() {
 	}
 }
 
+// currentRtpCapabilities returns the capabilities the Transports of this Router
+// negotiate against.
+//
+// It returns a deep copy: GetProducerRtpParametersMapping() calls MatchCodecs
+// with modify=true, which writes 'profile-level-id' into the matched codec's
+// parameters map. Handing out the shared capabilities would let one Produce
+// call mutate what every other Transport of this Router negotiates, and race
+// with any concurrent Produce.
 func (r *routerImpl) currentRtpCapabilities() RtpCapabilities {
-	return *r.rtpCapabilities.Load()
+	caps := r.rtpCapabilities.Load()
+	if caps == nil {
+		return RtpCapabilities{}
+	}
+
+	return CloneRtpCapabilities(*caps)
 }
 
 func (r *routerImpl) getProducerById(id string) Producer {
@@ -295,19 +320,22 @@ func (r *routerImpl) removePipeTransportPair(key string) {
 }
 
 func (r *routerImpl) Dump(ctx context.Context) (*RouterDump, error) {
-	resp, err := r.channel.Request(Request.MethodROUTER_DUMP, nil, r.Id())
+	resp, err := r.channel.Request(rtc.ChannelRequestBodyRouterDump, nil, r.Id())
 	if err != nil {
 		return nil, err
 	}
 
-	data := resp.Body.Value.(*router.DumpResponseT)
+	data, err := bodyAs[rtc.RouterDumpT](resp)
+	if err != nil {
+		return nil, err
+	}
 
 	return parseRouterDumpResponse(data), nil
 }
 
 // parseRouterDumpResponse mirrors parseRouterDumpResponse() of the Node.js
 // Router module.
-func parseRouterDumpResponse(data *router.DumpResponseT) *RouterDump {
+func parseRouterDumpResponse(data *rtc.RouterDumpT) *RouterDump {
 	dump := &RouterDump{
 		ID:             data.Id,
 		TransportIDs:   data.TransportIds,
@@ -324,7 +352,7 @@ func parseRouterDumpResponse(data *router.DumpResponseT) *RouterDump {
 			struct {
 				Key    string
 				Values []string
-			}{Key: kv.Key, Values: kv.Values},
+			}{Key: kv.ProducerId, Values: kv.ConsumerIds},
 		)
 	}
 
@@ -338,7 +366,7 @@ func parseRouterDumpResponse(data *router.DumpResponseT) *RouterDump {
 			struct {
 				Key   string
 				Value string
-			}{Key: kv.Key, Value: kv.Value},
+			}{Key: kv.ConsumerId, Value: kv.ProducerId},
 		)
 	}
 
@@ -352,7 +380,7 @@ func parseRouterDumpResponse(data *router.DumpResponseT) *RouterDump {
 			struct {
 				Key    string
 				Values []string
-			}{Key: kv.Key, Values: kv.Values},
+			}{Key: kv.ProducerId, Values: kv.ObserverIds},
 		)
 	}
 
@@ -366,7 +394,7 @@ func parseRouterDumpResponse(data *router.DumpResponseT) *RouterDump {
 			struct {
 				Key    string
 				Values []string
-			}{Key: kv.Key, Values: kv.Values},
+			}{Key: kv.DataProducerId, Values: kv.DataConsumerIds},
 		)
 	}
 
@@ -380,7 +408,7 @@ func parseRouterDumpResponse(data *router.DumpResponseT) *RouterDump {
 			struct {
 				Key   string
 				Value string
-			}{Key: kv.Key, Value: kv.Value},
+			}{Key: kv.DataConsumerId, Value: kv.DataProducerId},
 		)
 	}
 
@@ -434,6 +462,10 @@ func webRtcTransportProtocolDefaults(options *WebRtcTransportOptions) webRtcTran
 func (r *routerImpl) CreateWebRtcTransport(
 	options *WebRtcTransportOptions,
 ) (WebRtcTransport, error) {
+	if options == nil {
+		return nil, errors.New("nil options")
+	}
+
 	if options.WebRtcTransportListen == nil {
 		return nil, errors.New("miss listren")
 	}
@@ -469,11 +501,11 @@ func (r *routerImpl) CreateWebRtcTransport(
 		iceConsentTimeout = *options.IceConsentTimeout
 	}
 	transportId := uuid.NewString()
-	req := &router.CreateWebRtcTransportRequestT{
+	req := &rtc.RouterCreateWebRtcTransportRequestT{
 		TransportId: transportId,
 	}
 
-	baseOptions := buildFbsTransportOptions(false, &transport.OptionsT{
+	baseOptions := buildFbsTransportOptions(false, &rtc.TransportOptionsT{
 		EnableBwe:                       enableBwe,
 		InitialAvailableOutgoingBitrate: &initialavailableoutgoingbitrate,
 		MaxIncomingBitrate:              options.MaxIncomingBitrate,
@@ -492,7 +524,7 @@ func (r *routerImpl) CreateWebRtcTransport(
 		isDataChannel:                               true,
 	})
 
-	req.Options = &webrtctransport.WebRtcTransportOptionsT{
+	req.Options = &rtc.WebRtcTransportOptionsT{
 		Base:              baseOptions,
 		EnableUdp:         enableUdp,
 		EnableTcp:         enableTcp,
@@ -501,22 +533,22 @@ func (r *routerImpl) CreateWebRtcTransport(
 		IceConsentTimeout: byte(iceConsentTimeout),
 	}
 	if options.WebRtcTransportListen.WebRtcServer != nil {
-		req.Options.Listen = &webrtctransport.ListenT{
-			Type: webrtctransport.ListenListenServer,
-			Value: &webrtctransport.ListenServerT{
+		req.Options.Listen = &rtc.WebRtcTransportListenT{
+			Type: rtc.WebRtcTransportListenWebRtcTransportListenServer,
+			Value: &rtc.WebRtcTransportListenServerT{
 				WebRtcServerId: options.WebRtcTransportListen.WebRtcServer.Id(),
 			},
 		}
 	}
 	if len(options.WebRtcTransportListen.ListenInfos) > 0 {
 		list := options.WebRtcTransportListen
-		linstens := &webrtctransport.ListenIndividualT{}
+		linstens := &rtc.WebRtcTransportListenIndividualT{}
 		for _, v := range list.ListenInfos {
 			info := ToFbsListenInfo(&v)
 			linstens.ListenInfos = append(linstens.ListenInfos, info)
 		}
-		req.Options.Listen = &webrtctransport.ListenT{
-			Type:  webrtctransport.ListenListenIndividual,
+		req.Options.Listen = &rtc.WebRtcTransportListenT{
+			Type:  rtc.WebRtcTransportListenWebRtcTransportListenIndividual,
 			Value: linstens,
 		}
 	}
@@ -525,22 +557,25 @@ func (r *routerImpl) CreateWebRtcTransport(
 	// method must only be used when a WebRtcServer was given. Sending it with
 	// a ListenIndividual payload makes the worker read the listen union as a
 	// ListenServer and crash on the missing webRtcServerId.
-	method := Request.MethodROUTER_CREATE_WEBRTCTRANSPORT
+	method := rtc.ChannelRequestBodyRouterCreateWebRtcTransport
 	if options.WebRtcTransportListen.WebRtcServer != nil {
-		method = Request.MethodROUTER_CREATE_WEBRTCTRANSPORT_WITH_SERVER
+		method = rtc.ChannelRequestBodyRouterCreateWebRtcTransport
 	}
 
 	resp, err := r.channel.Request(
 		method,
-		&Request.BodyT{
-			Type:  Request.BodyRouter_CreateWebRtcTransportRequest,
+		&rtc.ChannelRequestBodyT{
+			Type:  rtc.ChannelRequestBodyRouterCreateWebRtcTransport,
 			Value: req,
 		},
 		r.routerId)
 	if err != nil {
 		return nil, err
 	}
-	resp2 := resp.Body.Value.(*webrtctransport.DumpResponseT)
+	resp2, err := bodyAs[rtc.WebRtcTransportDumpT](resp)
+	if err != nil {
+		return nil, err
+	}
 	data := ToWebRtcTransportData(resp2)
 
 	p := NewWebRtcTransport(
@@ -571,7 +606,7 @@ func (r *routerImpl) CreateWebRtcTransport(
 	return p, nil
 }
 
-func ToWebRtcTransportData(resp2 *webrtctransport.DumpResponseT) *WebRtcTransportData {
+func ToWebRtcTransportData(resp2 *rtc.WebRtcTransportDumpT) *WebRtcTransportData {
 	data := &WebRtcTransportData{
 		// A WebRtcTransport is always the controlled side, like upstream
 		// parseWebRtcTransportDumpResponse() which hardcodes 'controlled'.
@@ -583,7 +618,7 @@ func ToWebRtcTransportData(resp2 *webrtctransport.DumpResponseT) *WebRtcTranspor
 
 	if resp2.Base != nil && resp2.Base.SctpState != nil {
 		data.sctpState = SctpState(
-			strings.ToLower(sctpassociation.EnumNamesSctpState[*resp2.Base.SctpState]),
+			strings.ToLower(sctptypes.EnumNamesSctpState[*resp2.Base.SctpState]),
 		)
 	}
 
@@ -630,13 +665,13 @@ func ToWebRtcTransportData(resp2 *webrtctransport.DumpResponseT) *WebRtcTranspor
 	return data
 }
 
-func ToFbsListenInfo(listenInfo *TransportListenInfo) *transport.ListenInfoT {
+func ToFbsListenInfo(listenInfo *TransportListenInfo) *transporttypes.ListenInfoT {
 
-	listeninfoT := &transport.ListenInfoT{
-		Protocol:  transport.EnumValuesProtocol[strings.ToUpper(string(listenInfo.Protocol))],
+	listeninfoT := &transporttypes.ListenInfoT{
+		Protocol:  transporttypes.EnumValuesProtocol[strings.ToUpper(string(listenInfo.Protocol))],
 		Ip:        listenInfo.IP,
-		PortRange: &transport.PortRangeT{},
-		Flags:     &transport.SocketFlagsT{},
+		PortRange: &transporttypes.PortRangeT{},
+		Flags:     &transporttypes.SocketFlagsT{},
 	}
 
 	// announcedAddress takes precedence over the deprecated announcedIp.
@@ -653,13 +688,13 @@ func ToFbsListenInfo(listenInfo *TransportListenInfo) *transport.ListenInfoT {
 		listeninfoT.Port = *listenInfo.Port
 	}
 	if listenInfo.PortRange != nil {
-		listeninfoT.PortRange = &transport.PortRangeT{
+		listeninfoT.PortRange = &transporttypes.PortRangeT{
 			Min: listenInfo.PortRange.Min,
 			Max: listenInfo.PortRange.Max,
 		}
 	}
 	if listenInfo.Flags != nil {
-		listeninfoT.Flags = &transport.SocketFlagsT{
+		listeninfoT.Flags = &transporttypes.SocketFlagsT{
 			Ipv6Only:     listenInfo.Flags.IPV6Only,
 			UdpReusePort: listenInfo.Flags.UDPReusePort,
 		}
@@ -676,6 +711,10 @@ func ToFbsListenInfo(listenInfo *TransportListenInfo) *transport.ListenInfoT {
 	return listeninfoT
 }
 func (r *routerImpl) CreatePlainTransport(options *PlainTransportOptions) (PlainTransport, error) {
+	if options == nil {
+		return nil, errors.New("nil options")
+	}
+
 	listenInfo := options.ListenInfo
 	listenIp := options.ListenIp
 
@@ -696,7 +735,7 @@ func (r *routerImpl) CreatePlainTransport(options *PlainTransportOptions) (Plain
 		}
 	}
 	listeninfoT := ToFbsListenInfo(listenInfo)
-	var rtcpListenInfoT *transport.ListenInfoT
+	var rtcpListenInfoT *transporttypes.ListenInfoT
 	if options.RTCPListenInfo != nil {
 		rtcpListenInfoT = ToFbsListenInfo(options.RTCPListenInfo)
 	}
@@ -728,10 +767,10 @@ func (r *routerImpl) CreatePlainTransport(options *PlainTransportOptions) (Plain
 		enableBwe = *options.EnableBwe
 	}
 	id := uuid.NewString()
-	req := &router.CreatePlainTransportRequestT{
+	req := &rtc.RouterCreatePlainTransportRequestT{
 		TransportId: id,
-		Options: &fbsplaintransport.PlainTransportOptionsT{
-			Base: buildFbsTransportOptions(false, &transport.OptionsT{
+		Options: &rtc.PlainTransportOptionsT{
+			Base: buildFbsTransportOptions(false, &rtc.TransportOptionsT{
 				EnableBwe:          enableBwe,
 				MaxIncomingBitrate: options.MaxIncomingBitrate,
 				MaxOutgoingBitrate: options.MaxOutgoingBitrate,
@@ -750,21 +789,23 @@ func (r *routerImpl) CreatePlainTransport(options *PlainTransportOptions) (Plain
 			}),
 			ListenInfo:      listeninfoT,
 			RtcpListenInfo:  rtcpListenInfoT,
-			RtcpMux:         rtcpMux,
 			Comedia:         comedia,
 			EnableSrtp:      enableSrtp,
-			SrtpCryptoSuite: new(fbssrtpparameters.EnumValuesSrtpCryptoSuite[string(srtpcryptosuite)]),
+			SrtpCryptoSuite: new(srtptypes.EnumValuesSrtpCryptoSuite[string(srtpcryptosuite)]),
 		},
 	}
 	resp, err := r.channel.Request(
-		Request.MethodROUTER_CREATE_PLAINTRANSPORT,
-		&Request.BodyT{Type: Request.BodyRouter_CreatePlainTransportRequest, Value: req},
+		rtc.ChannelRequestBodyRouterCreatePlainTransport,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyRouterCreatePlainTransport, Value: req},
 		r.routerId,
 	)
 	if err != nil {
 		return nil, err
 	}
-	resp2 := resp.Body.Value.(*fbsplaintransport.DumpResponseT)
+	resp2, err := bodyAs[rtc.PlainTransportDumpT](resp)
+	if err != nil {
+		return nil, err
+	}
 	tuple := toTransportTuple(resp2.Tuple)
 	rtcpTuple := toTransportTuple(resp2.RtcpTuple)
 	var sctpParameters *SctpParameters
@@ -785,7 +826,7 @@ func (r *routerImpl) CreatePlainTransport(options *PlainTransportOptions) (Plain
 
 	if resp2.Base != nil && resp2.Base.SctpState != nil {
 		plainTransportData.sctpState = SctpState(
-			strings.ToLower(sctpassociation.EnumNamesSctpState[*resp2.Base.SctpState]),
+			strings.ToLower(sctptypes.EnumNamesSctpState[*resp2.Base.SctpState]),
 		)
 	}
 
@@ -807,6 +848,10 @@ func (r *routerImpl) CreatePlainTransport(options *PlainTransportOptions) (Plain
 }
 
 func (r *routerImpl) CreatePipeTransport(options *PipeTransportOptions) (PipeTransport, error) {
+	if options == nil {
+		return nil, errors.New("nil options")
+	}
+
 	listenInfo := options.ListenInfo
 	listenIp := options.ListenIp
 
@@ -841,10 +886,10 @@ func (r *routerImpl) CreatePipeTransport(options *PipeTransportOptions) (PipeTra
 		enableSrtp = *options.EnableSrtp
 	}
 	transportId := uuid.NewString()
-	req := &router.CreatePipeTransportRequestT{
+	req := &rtc.RouterCreatePipeTransportRequestT{
 		TransportId: transportId,
-		Options: &fbspipetransport.PipeTransportOptionsT{
-			Base: buildFbsTransportOptions(false, &transport.OptionsT{}, &baseSctpOptions{
+		Options: &rtc.PipeTransportOptionsT{
+			Base: buildFbsTransportOptions(false, &rtc.TransportOptionsT{}, &baseSctpOptions{
 				enableSctp:                                  &enableSctp,
 				maxSendMessageSize:                          options.MaxSendMessageSize,
 				maxReceiveMessageSize:                       options.MaxReceiveMessageSize,
@@ -862,14 +907,17 @@ func (r *routerImpl) CreatePipeTransport(options *PipeTransportOptions) (PipeTra
 		},
 	}
 	resp, err := r.channel.Request(
-		Request.MethodROUTER_CREATE_PIPETRANSPORT,
-		&Request.BodyT{Type: Request.BodyRouter_CreatePipeTransportRequest, Value: req},
+		rtc.ChannelRequestBodyRouterCreatePipeTransport,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyRouterCreatePipeTransport, Value: req},
 		r.routerId,
 	)
 	if err != nil {
 		return nil, err
 	}
-	resp2 := resp.Body.Value.(*fbspipetransport.DumpResponseT)
+	resp2, err := bodyAs[rtc.PipeTransportDumpT](resp)
+	if err != nil {
+		return nil, err
+	}
 	p := NewPipeTransport(
 		ToPipeTransportData(resp2),
 		TransportInternal{RouterInternal: r.RouterInternal, transportId: transportId}, r.channel, TransportAppData(options.AppData),
@@ -888,7 +936,7 @@ func (r *routerImpl) CreatePipeTransport(options *PipeTransportOptions) (PipeTra
 	)
 	return p, nil
 }
-func ToPipeTransportData(resp2 *fbspipetransport.DumpResponseT) *PipeTransportData {
+func ToPipeTransportData(resp2 *rtc.PipeTransportDumpT) *PipeTransportData {
 	data := &PipeTransportData{
 		rtx:            resp2.Rtx,
 		srtpParameters: toSrtpParameters(resp2.SrtpParameters),
@@ -896,7 +944,7 @@ func ToPipeTransportData(resp2 *fbspipetransport.DumpResponseT) *PipeTransportDa
 
 	if resp2.Base != nil && resp2.Base.SctpState != nil {
 		data.sctpState = SctpState(
-			strings.ToLower(sctpassociation.EnumNamesSctpState[*resp2.Base.SctpState]),
+			strings.ToLower(sctptypes.EnumNamesSctpState[*resp2.Base.SctpState]),
 		)
 	}
 
@@ -911,6 +959,10 @@ func ToPipeTransportData(resp2 *fbspipetransport.DumpResponseT) *PipeTransportDa
 func (r *routerImpl) CreateDirectTransport(
 	options *DirectTransportOptions,
 ) (DirectTransport, error) {
+	if options == nil {
+		return nil, errors.New("nil options")
+	}
+
 	id := uuid.NewString()
 
 	maxSendMessageSize := uint32(defaultMaxSendMessageSize)
@@ -923,10 +975,10 @@ func (r *routerImpl) CreateDirectTransport(
 		maxReceiveMessageSize = *options.MaxReceiveMessageSize
 	}
 
-	req := &router.CreateDirectTransportRequestT{
+	req := &rtc.RouterCreateDirectTransportRequestT{
 		TransportId: id,
-		Options: &fbsdirecttransport.DirectTransportOptionsT{
-			Base: &transport.OptionsT{
+		Options: &rtc.DirectTransportOptionsT{
+			Base: &rtc.TransportOptionsT{
 				Direct:                true,
 				MaxSendMessageSize:    maxSendMessageSize,
 				MaxReceiveMessageSize: maxReceiveMessageSize,
@@ -934,14 +986,17 @@ func (r *routerImpl) CreateDirectTransport(
 		},
 	}
 	resp, err := r.channel.Request(
-		Request.MethodROUTER_CREATE_DIRECTTRANSPORT,
-		&Request.BodyT{Type: Request.BodyRouter_CreateDirectTransportRequest, Value: req},
+		rtc.ChannelRequestBodyRouterCreateDirectTransport,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyRouterCreateDirectTransport, Value: req},
 		r.routerId,
 	)
 	if err != nil {
 		return nil, err
 	}
-	resp2 := resp.Body.Value.(*fbsdirecttransport.DumpResponseT)
+	resp2, err := bodyAs[rtc.DirectTransportDumpT](resp)
+	if err != nil {
+		return nil, err
+	}
 	var sctpParameters *SctpParameters
 	if resp2.Base != nil {
 		sctpParameters = toSctpParameters(resp2.Base.SctpParameters)
@@ -1383,15 +1438,15 @@ func (r *routerImpl) CreateActiveSpeakerObserver(
 	}
 
 	id := uuid.NewString()
-	req := &router.CreateActiveSpeakerObserverRequestT{
+	req := &rtc.RouterCreateActiveSpeakerObserverRequestT{
 		RtpObserverId: id,
-		Options: &fbsactivespeakerobserver.ActiveSpeakerObserverOptionsT{
+		Options: &rtc.ActiveSpeakerObserverOptionsT{
 			Interval: uint16(interval),
 		},
 	}
 	if _, err := r.channel.Request(
-		Request.MethodROUTER_CREATE_ACTIVESPEAKEROBSERVER,
-		&Request.BodyT{Type: Request.BodyRouter_CreateActiveSpeakerObserverRequest, Value: req},
+		rtc.ChannelRequestBodyRouterCreateActiveSpeakerObserver,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyRouterCreateActiveSpeakerObserver, Value: req},
 		r.routerId,
 	); err != nil {
 		return nil, err
@@ -1450,17 +1505,17 @@ func (r *routerImpl) CreateAudioLevelObserver(
 	}
 
 	id := uuid.NewString()
-	req := &router.CreateAudioLevelObserverRequestT{
+	req := &rtc.RouterCreateAudioLevelObserverRequestT{
 		RtpObserverId: id,
-		Options: &fbsaudiolevelobserver.AudioLevelObserverOptionsT{
+		Options: &rtc.AudioLevelObserverOptionsT{
 			MaxEntries: maxEntries,
 			Threshold:  threshold,
 			Interval:   interval,
 		},
 	}
 	if _, err := r.channel.Request(
-		Request.MethodROUTER_CREATE_AUDIOLEVELOBSERVER,
-		&Request.BodyT{Type: Request.BodyRouter_CreateAudioLevelObserverRequest, Value: req},
+		rtc.ChannelRequestBodyRouterCreateAudioLevelObserver,
+		&rtc.ChannelRequestBodyT{Type: rtc.ChannelRequestBodyRouterCreateAudioLevelObserver, Value: req},
 		r.routerId,
 	); err != nil {
 		return nil, err

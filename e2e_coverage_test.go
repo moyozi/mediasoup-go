@@ -57,7 +57,7 @@ func TestE2EWebRtcTransportDumpAndStats(t *testing.T) {
 		t.Error("DtlsParameters().Fingerprints is empty, want the worker fingerprints")
 	}
 
-	var stats []WebRtcTransportStat
+	var stats []any
 
 	runWithTimeout(t, "webrtcTransport.GetStats()", func() {
 		stats, err = transport.GetStats()
@@ -67,12 +67,21 @@ func TestE2EWebRtcTransportDumpAndStats(t *testing.T) {
 		t.Fatalf("GetStats() error = %v", err)
 	}
 
-	if len(stats) != 1 {
-		t.Fatalf("GetStats() returned %d stats, want 1", len(stats))
+	transportStats, ok := e2eFirstStat[TransportStats](stats)
+	if !ok {
+		t.Fatalf("GetStats() = %+v, want a TransportStats", stats)
 	}
 
-	if stats[0].Type != "webrtc-transport" {
-		t.Errorf("GetStats()[0].Type = %q, want webrtc-transport", stats[0].Type)
+	if transportStats.Type != "transport" {
+		t.Errorf("TransportStats.Type = %q, want transport", transportStats.Type)
+	}
+
+	if transportStats.ID != "transport-"+transport.ID() {
+		t.Errorf("TransportStats.ID = %q, want transport-%s", transportStats.ID, transport.ID())
+	}
+
+	if _, ok := e2eFirstStat[CertificateStats](stats); !ok {
+		t.Errorf("GetStats() = %+v, want a CertificateStats", stats)
 	}
 }
 

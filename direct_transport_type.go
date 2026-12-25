@@ -28,7 +28,9 @@ type DirectTransportObserver events.EventEmmiter[DirectTransportObserverEvents]
 
 type DirectTransportObserverEvents struct {
 	TransportObserverEvents
-	RTCP events.Event1[[]byte]
+	// RTCP is a pointer like every other observer event field, so a listener
+	// can tell "no payload" from an empty packet by checking the field.
+	RTCP *events.Event1[[]byte]
 }
 
 // DirectTransport interface definition
@@ -51,7 +53,7 @@ type DirectTransport interface {
 
 	// Get DirectTransport stats
 	// Override
-	GetStats() ([]DirectTransportStat, error)
+	GetStats() ([]any, error)
 
 	// NO-OP method in DirectTransport
 	// Override
